@@ -7,5 +7,27 @@
     "description": "bobtat's public Claude Code plugins",
     "version": "0.1.0"
   },
-  "plugins": []
+  "plugins": [
+    {
+      "name": "agentic-qa",
+      "source": "./plugins/agentic-qa",
+      "description": "Interactive, human-in-the-loop QA walkthroughs of finished functionality — drives a browser, an API, and a CLI against a ticket's acceptance criteria and its merged PR, with an adversarial critic pass on both the behavior spec and the step plan, drafter/critic revision rounds, and a report with embedded screenshots. Not automated test-code authoring",
+      "version": "0.21.0",
+      "author": {
+        "name": "bobtat"
+      },
+      "license": "MIT",
+      "keywords": [
+        "qa",
+        "quality-assurance",
+        "browser-automation",
+        "walkthrough",
+        "acceptance-criteria",
+        "manual-testing",
+        "exploratory-testing",
+        "e2e"
+      ],
+      "category": "code-quality"
+    }
+  ]
 }
