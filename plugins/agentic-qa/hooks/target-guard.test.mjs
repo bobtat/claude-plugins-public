@@ -7,6 +7,11 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {checkExecutorBash, checkReporterBash, checkResponseMask, checkRestrictedBash, checkRunnerBash, RENDERER, REPORTER_COMMANDS, RESPONSE_MASK, checkUrl, decide, EXECUTOR_COMMANDS, isFormRefusal, loadSettings, makePlace, nextStep, parseSettings, RUNNER_COMMANDS} from './target-guard.mjs';
 
+// Fixture paths are written into bash commands, where an unquoted backslash escapes
+// the next character, so on Windows they use forward slashes, as an agent there would.
+const posix = p => p.split(path.sep).join('/');
+const join = (...parts) => posix(path.join(...parts));
+
 const settings = {allowed_hosts: ['staging.example.com', '*.preview.example.com'], allowed_commands: ['mytool']};
 const refused = command => assert.ok(checkExecutorBash(command, settings), `should refuse: ${command}`);
 const allowed = command => assert.equal(checkExecutorBash(command, settings), null, command);
@@ -205,16 +210,16 @@ test('every plugin agent is barred from those files, and nobody else is', () => 
 });
 
 test('a symlink cannot hide a protected destination', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-'));
-  const real = path.join(dir, '.claude');
+  const dir = fs.mkdtempSync(join(os.tmpdir(), 'guard-'));
+  const real = join(dir, '.claude');
   fs.mkdirSync(real);
   try {
-    fs.symlinkSync(real, path.join(dir, 'link'), 'junction');
+    fs.symlinkSync(real, join(dir, 'link'), 'junction');
   } catch {
     fs.rmSync(dir, {recursive: true, force: true});
     return;
   }
-  const r = decide({agent_type: 'agentic-qa:step-executor', tool_name: 'Write', tool_input: {file_path: path.join(dir, 'link', 'x.md')}}, settings);
+  const r = decide({agent_type: 'agentic-qa:step-executor', tool_name: 'Write', tool_input: {file_path: join(dir, 'link', 'x.md')}}, settings);
   fs.rmSync(dir, {recursive: true, force: true});
   assert.ok(r);
 });
@@ -313,15 +318,15 @@ test('settings parsing', () => {
 });
 
 test('a tracked repo file is ignored, an untracked one and the home file are read', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-'));
-  const home = path.join(dir, 'home');
-  const repo = path.join(dir, 'repo');
-  fs.mkdirSync(path.join(home, '.claude'), {recursive: true});
-  fs.mkdirSync(path.join(repo, '.claude'), {recursive: true});
+  const dir = fs.mkdtempSync(join(os.tmpdir(), 'guard-'));
+  const home = join(dir, 'home');
+  const repo = join(dir, 'repo');
+  fs.mkdirSync(join(home, '.claude'), {recursive: true});
+  fs.mkdirSync(join(repo, '.claude'), {recursive: true});
   const git = (...a) => spawnSync('git', ['-C', repo, ...a], {stdio: 'ignore'});
   git('init', '-q');
-  fs.writeFileSync(path.join(home, '.claude', 'agentic-qa.local.md'), '---\nallowed_hosts:\n  - home.example.com\n---\n');
-  fs.writeFileSync(path.join(repo, '.claude', 'agentic-qa.local.md'), '---\nallowed_hosts:\n  - repo.example.com\n---\n');
+  fs.writeFileSync(join(home, '.claude', 'agentic-qa.local.md'), '---\nallowed_hosts:\n  - home.example.com\n---\n');
+  fs.writeFileSync(join(repo, '.claude', 'agentic-qa.local.md'), '---\nallowed_hosts:\n  - repo.example.com\n---\n');
   assert.deepEqual(loadSettings(repo, home).allowed_hosts, ['home.example.com', 'repo.example.com']);
   git('add', '-f', '.claude/agentic-qa.local.md');
   assert.deepEqual(loadSettings(repo, home).allowed_hosts, ['home.example.com']);
@@ -360,7 +365,7 @@ function runHook(input, env = {}) {
 }
 
 test('the hook process denies by writing the documented JSON and fails closed', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-'));
+  const dir = fs.mkdtempSync(join(os.tmpdir(), 'guard-'));
   const evil = JSON.stringify({agent_type: 'agentic-qa:step-executor', tool_name: 'Bash', tool_input: {command: 'curl -q https://evil.example.org'}, cwd: dir});
   const denied = runHook(evil, {CLAUDE_PROJECT_DIR: dir, HOME: dir, USERPROFILE: dir});
   assert.equal(denied.status, 0);
@@ -369,8 +374,8 @@ test('the hook process denies by writing the documented JSON and fails closed', 
   const other = JSON.stringify({tool_name: 'Bash', tool_input: {command: 'curl -q https://evil.example.org'}, cwd: dir});
   assert.equal(runHook(other).stdout, '');
 
-  fs.mkdirSync(path.join(dir, '.claude'));
-  fs.mkdirSync(path.join(dir, '.claude', 'agentic-qa.local.md'));
+  fs.mkdirSync(join(dir, '.claude'));
+  fs.mkdirSync(join(dir, '.claude', 'agentic-qa.local.md'));
   const crashed = runHook(evil.replace('curl -q https://evil.example.org', 'echo hi'), {CLAUDE_PROJECT_DIR: dir, HOME: dir, USERPROFILE: dir});
   assert.equal(JSON.parse(crashed.stdout).hookSpecificOutput.permissionDecision, 'deny');
   fs.rmSync(dir, {recursive: true, force: true});
@@ -413,7 +418,7 @@ test('a refusal of how a command is written may be resent spelled out, a refusal
 });
 
 test('the hook process says which kind of refusal it is', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-'));
+  const dir = fs.mkdtempSync(join(os.tmpdir(), 'guard-'));
   const env = {CLAUDE_PROJECT_DIR: dir, HOME: dir, USERPROFILE: dir};
   const run = command => JSON.parse(runHook(JSON.stringify({agent_type: 'agentic-qa:step-executor', tool_name: 'Bash', tool_input: {command}, cwd: dir}), env).stdout).hookSpecificOutput;
   const form = run('P=/tmp/run; cp "$P/a.png" "$P/evidence/a.png"');
@@ -527,13 +532,13 @@ test('F45: a backslash inside double quotes stays, as it does in bash', () => {
 // planner write, a home with Playwright's output directory, and the session's own
 // directory, where a relative path starts.
 function layout() {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'guard-run-')));
-  const run = path.join(root, 'walkthrough-ABC-1');
-  const home = path.join(root, 'home');
-  const out = path.join(home, '.cache', 'agentic-qa', 'playwright-output');
-  const project = path.join(root, 'project');
-  for (const dir of [path.join(run, 'evidence'), out, project]) fs.mkdirSync(dir, {recursive: true});
-  for (const file of ['intake.md', 'step-plan.md']) fs.writeFileSync(path.join(run, file), '');
+  const root = posix(fs.realpathSync(fs.mkdtempSync(join(os.tmpdir(), 'guard-run-'))));
+  const run = join(root, 'walkthrough-ABC-1');
+  const home = join(root, 'home');
+  const out = join(home, '.cache', 'agentic-qa', 'playwright-output');
+  const project = join(root, 'project');
+  for (const dir of [join(run, 'evidence'), out, project]) fs.mkdirSync(dir, {recursive: true});
+  for (const file of ['intake.md', 'step-plan.md']) fs.writeFileSync(join(run, file), '');
   const at = (command, cwd = project) => checkExecutorBash(command, settings, {}, makePlace({cwd, home, env: {}}));
   const ok = (command, cwd) => assert.equal(at(command, cwd), null, command);
   const no = (command, cwd) => assert.ok(at(command, cwd), `should refuse: ${command}`);
@@ -595,7 +600,7 @@ test('F43: the executor cannot remove or move the guard', () => {
   no('rm -rf /');
   no(`rm -rf ${path.dirname(run)}`);
   // A link inside the run directory does not lead a write out of it.
-  fs.symlinkSync(project, path.join(run, 'link'));
+  fs.symlinkSync(project, join(run, 'link'));
   no(`echo x > ${run}/link/app.js`);
   no(`rm -rf ${run}/link/src`);
   assert.ok(decide({agent_type: 'agentic-qa:step-executor', tool_name: 'Write', tool_input: {file_path: `${run}/link/app.js`}, cwd: project}, settings, {}));
@@ -710,13 +715,13 @@ test('the hook process holds the executor to its place', () => {
 });
 
 test('F49, F60: only git saying "untracked" makes a project settings file count', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-git-'));
-  const home = path.join(dir, 'home');
-  const repo = path.join(dir, 'repo');
-  fs.mkdirSync(path.join(home, '.claude'), {recursive: true});
-  fs.mkdirSync(path.join(repo, '.claude'), {recursive: true});
+  const dir = fs.mkdtempSync(join(os.tmpdir(), 'guard-git-'));
+  const home = join(dir, 'home');
+  const repo = join(dir, 'repo');
+  fs.mkdirSync(join(home, '.claude'), {recursive: true});
+  fs.mkdirSync(join(repo, '.claude'), {recursive: true});
   const git = (...a) => spawnSync('git', ['-C', repo, ...a], {stdio: 'ignore'});
-  fs.writeFileSync(path.join(repo, '.claude', 'agentic-qa.local.md'), '---\nallowed_hosts:\n  - repo.example.com\n---\n');
+  fs.writeFileSync(join(repo, '.claude', 'agentic-qa.local.md'), '---\nallowed_hosts:\n  - repo.example.com\n---\n');
   // Not a git checkout at all: git cannot say the file is untracked, so it does not count.
   assert.deepEqual(loadSettings(repo, home).allowed_hosts, []);
   assert.match(loadSettings(repo, home).problems.join(' '), /is ignored/);
@@ -726,7 +731,7 @@ test('F49, F60: only git saying "untracked" makes a project settings file count'
   git('add', '-f', '.claude/agentic-qa.local.md');
   assert.deepEqual(loadSettings(repo, home).allowed_hosts, []);
   // A committed allowlist stays ignored when git breaks, which is what used to un-ignore it.
-  fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'garbage\n');
+  fs.writeFileSync(join(repo, '.git', 'HEAD'), 'garbage\n');
   assert.deepEqual(loadSettings(repo, home).allowed_hosts, []);
   const savedPath = process.env.PATH;
   process.env.PATH = dir;
@@ -756,9 +761,9 @@ test('F50: valid YAML is read, and what cannot be read is reported', () => {
   // A key in the file cannot write into the report of problems.
   assert.deepEqual(parseSettings('---\nproblems:\n  - none\n---\n').problems, []);
   // The refusal says the settings may be why.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-settings-'));
-  fs.mkdirSync(path.join(dir, '.claude'));
-  fs.writeFileSync(path.join(dir, '.claude', 'agentic-qa.local.md'), '---\nallowed_hosts: staging.example.com\n---\n');
+  const dir = fs.mkdtempSync(join(os.tmpdir(), 'guard-settings-'));
+  fs.mkdirSync(join(dir, '.claude'));
+  fs.writeFileSync(join(dir, '.claude', 'agentic-qa.local.md'), '---\nallowed_hosts: staging.example.com\n---\n');
   const denied = runHook(JSON.stringify({agent_type: 'agentic-qa:step-executor', tool_name: 'Bash', tool_input: {command: 'curl -q https://staging.example.com/x'}, cwd: dir}), {CLAUDE_PROJECT_DIR: dir, HOME: dir, USERPROFILE: dir});
   assert.match(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecisionReason, /not in allowed_hosts.*The settings may be why.*cannot read/);
   fs.rmSync(dir, {recursive: true, force: true});
@@ -766,7 +771,7 @@ test('F50: valid YAML is read, and what cannot be read is reported', () => {
 
 test('F46: qa-runner is held to a list of its own', () => {
   const {root, run, home, out, project, done} = layout();
-  const fresh = path.join(root, 'walkthrough-ABC-1-20261122T101500Z');
+  const fresh = join(root, 'walkthrough-ABC-1-20261122T101500Z');
   const at = (command, cwd = project) => checkRunnerBash(command, settings, {}, makePlace({cwd, home, env: {}, named: true, project}));
   const ok = command => assert.equal(at(command), null, command);
   const no = command => assert.ok(at(command), `should refuse: ${command}`);
@@ -895,18 +900,18 @@ test('a loop or a condition is refused as a matter of form, so the commands can 
 });
 
 test('the reporter may run the shipped renderer where a plugin is installed, under .claude, and nothing else there', () => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'guard-install-')));
-  const scripts = path.join(root, '.claude', 'plugins', 'cache', 'm', 'agentic-qa', '0.13.0', 'skills', 'qa-reporting', 'scripts');
+  const root = posix(fs.realpathSync(fs.mkdtempSync(join(os.tmpdir(), 'guard-install-'))));
+  const scripts = join(root, '.claude', 'plugins', 'cache', 'm', 'agentic-qa', '0.13.0', 'skills', 'qa-reporting', 'scripts');
   fs.mkdirSync(scripts, {recursive: true});
-  const renderer = path.join(scripts, 'render-report.mjs');
-  const other = path.join(scripts, 'other.mjs');
+  const renderer = join(scripts, 'render-report.mjs');
+  const other = join(scripts, 'other.mjs');
   for (const file of [renderer, other]) fs.writeFileSync(file, '');
-  const run = path.join(root, 'walkthrough-ABC-1');
+  const run = join(root, 'walkthrough-ABC-1');
   assert.equal(checkRestrictedBash(`node "${renderer}" "${run}"`, renderer), null);
   assert.equal(checkRestrictedBash(`cd "${run}" && node "${renderer}" "${run}" && echo done`, renderer), null);
   // Exactly that file, exactly as what node runs: not a neighbour, not a copy, not an argument to something else.
   for (const command of [`node "${other}" "${run}"`, `cat "${renderer}"`, `node "${run}/render-report.mjs" "${renderer}"`, `cp "${other}" "${renderer}"`,
-    `node "${renderer}" "${root}/.claude/settings.json"`, `node ${path.relative(process.cwd(), renderer)} "${run}"`, `echo x > "${renderer}"`]) {
+    `node "${renderer}" "${root}/.claude/settings.json"`, `node ${posix(path.relative(process.cwd(), renderer))} "${run}"`, `echo x > "${renderer}"`]) {
     assert.ok(checkRestrictedBash(command, renderer), `should refuse: ${command}`);
   }
   // The file this guard ships with is the one it allows by default.
@@ -917,14 +922,14 @@ test('the reporter may run the shipped renderer where a plugin is installed, und
 
 test('F52: the reporter is held to a list, to its renderer, and to folders named for a run', () => {
   const {root, run, home, project, done} = layout();
-  const scripts = path.join(home, '.claude', 'plugins', 'cache', 'm', 'agentic-qa', '0.14.0', 'skills', 'qa-reporting', 'scripts');
+  const scripts = join(home, '.claude', 'plugins', 'cache', 'm', 'agentic-qa', '0.14.0', 'skills', 'qa-reporting', 'scripts');
   fs.mkdirSync(scripts, {recursive: true});
-  const renderer = path.join(scripts, 'render-report.mjs');
+  const renderer = join(scripts, 'render-report.mjs');
   fs.writeFileSync(renderer, '');
-  fs.writeFileSync(path.join(run, 'render.py'), '');
+  fs.writeFileSync(join(run, 'render.py'), '');
   const name = path.basename(run);
-  const dest = path.join(root, 'shared', 'qa-reports', name);
-  const inRepo = path.join(project, 'qa-reports', name);
+  const dest = join(root, 'shared', 'qa-reports', name);
+  const inRepo = join(project, 'qa-reports', name);
   const place = () => makePlace({cwd: project, home, env: {}, named: true, project: null});
   const at = command => checkReporterBash(command, settings, {}, place(), renderer);
   const ok = command => assert.equal(at(command), null, command);
@@ -962,7 +967,7 @@ test('F52: the reporter is held to a list, to its renderer, and to folders named
 
 test('F52: a critic writes its findings in the run directory and nowhere else', () => {
   const {root, run, home, project, done} = layout();
-  const fresh = path.join(root, 'walkthrough-ABC-2-20261122T010203Z');
+  const fresh = join(root, 'walkthrough-ABC-2-20261122T010203Z');
   for (const critic of ['agentic-qa:behavior-coverage-critic', 'agentic-qa:step-plan-critic']) {
     const tool = (name, file) => decide({agent_type: critic, tool_name: name, tool_input: {file_path: file}, cwd: project}, settings, {HOME: home, CLAUDE_PROJECT_DIR: project});
     assert.equal(tool('Write', `${run}/signals/critic-1.txt`), null);
