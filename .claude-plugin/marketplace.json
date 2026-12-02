@@ -1,0 +1,11 @@
+{
+  "name": "bobtat-public",
+  "owner": {
+    "name": "bobtat"
+  },
+  "metadata": {
+    "description": "bobtat's public Claude Code plugins",
+    "version": "0.1.0"
+  },
+  "plugins": []
+}
