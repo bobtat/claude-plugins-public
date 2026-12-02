@@ -21,6 +21,7 @@ Then install a plugin:
 | Plugin | Description |
 | ------ | ----------- |
 | [agentic-qa](plugins/agentic-qa) | Runs a live, human-in-the-loop QA walkthrough of finished functionality against a ticket's acceptance criteria and its merged PR — a browser, an API, a CLI — with a blast-radius critic that reads the diff, a hard split between contained and escaping irreversible actions, agent-invoked operation with an escalation mechanism instead of guessing, and a report with the screenshots embedded, not just linked |
+| [cost-ledger](plugins/cost-ledger) | A mod that tracks what Claude Code costs — session, week and month totals with the month's pace and week-over-week change, and a /costs pane with a spend calendar, the most expensive prompts and what filled the context — and makes prompt-cache spend visible: a cache warm/cold countdown, warnings before a context is re-cached, a per-category breakdown at list or your own (e.g. AWS) rates, per-project and subagent splits, budget alerts, CSV export and a /costs doctor self-check — and says what letting the cache go cold will cost, with an optional keep-alive that holds it warm while a session sits idle |
 
 ## Repository layout
 
