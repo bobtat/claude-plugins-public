@@ -18,7 +18,9 @@ Then install a plugin:
 
 ## Plugins
 
-None yet.
+| Plugin | Description |
+| ------ | ----------- |
+| [agentic-qa](plugins/agentic-qa) | Runs a live, human-in-the-loop QA walkthrough of finished functionality against a ticket's acceptance criteria and its merged PR — a browser, an API, a CLI — with a blast-radius critic that reads the diff, a hard split between contained and escaping irreversible actions, agent-invoked operation with an escalation mechanism instead of guessing, and a report with the screenshots embedded, not just linked |
 
 ## Repository layout
 
