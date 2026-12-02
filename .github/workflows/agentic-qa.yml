@@ -20,8 +20,10 @@ jobs:
       fail-fast: false
       matrix:
         # The target guard parses commands the way bash does, and Windows paths
-        # broke its tests once while they passed elsewhere.
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # broke its tests once while they passed elsewhere. macOS is left out:
+        # its paths behave as Linux's here, and its runners can go unassigned for
+        # long enough to fail a check every pull request needs.
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
