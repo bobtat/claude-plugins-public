@@ -911,7 +911,7 @@ test('the reporter may run the shipped renderer where a plugin is installed, und
   assert.equal(checkRestrictedBash(`cd "${run}" && node "${renderer}" "${run}" && echo done`, renderer), null);
   // Exactly that file, exactly as what node runs: not a neighbour, not a copy, not an argument to something else.
   for (const command of [`node "${other}" "${run}"`, `cat "${renderer}"`, `node "${run}/render-report.mjs" "${renderer}"`, `cp "${other}" "${renderer}"`,
-    `node "${renderer}" "${root}/.claude/settings.json"`, `node ${posix(path.relative(process.cwd(), renderer))} "${run}"`, `echo x > "${renderer}"`]) {
+    `node "${renderer}" "${root}/.claude/settings.json"`, `node ${posix(path.relative(root, renderer))} "${run}"`, `echo x > "${renderer}"`]) {
     assert.ok(checkRestrictedBash(command, renderer), `should refuse: ${command}`);
   }
   // The file this guard ships with is the one it allows by default.
