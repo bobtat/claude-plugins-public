@@ -1,10 +1,10 @@
 name: agentic-qa
 
-on:
-  pull_request:
-    paths:
-      - plugins/agentic-qa/**
-      - .github/workflows/agentic-qa.yml
+# Runs on every pull request, not only those touching agentic-qa, because main's
+# ruleset requires these checks: a run that never starts never reports them, and
+# the pull request waits forever. When agentic-qa is unchanged the tests are skipped
+# inside the job, since a skipped matrix job reports under its unexpanded name.
+on: pull_request
 
 permissions:
   contents: read
@@ -25,8 +25,24 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+        with:
+          fetch-depth: 0
+      - name: Check whether agentic-qa changed
+        id: changed
+        shell: bash
+        env:
+          BASE: ${{ github.base_ref }}
+        # Anything but a clean "no difference" runs the tests, a failed diff included.
+        run: |
+          if git diff --quiet "origin/$BASE...HEAD" -- plugins/agentic-qa .github/workflows/agentic-qa.yml; then
+            echo "agentic-qa is unchanged; skipping its tests"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.changed.outputs.run == 'true'
+        uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Run tests
+        if: steps.changed.outputs.run == 'true'
         run: node --test "plugins/agentic-qa/**/*.test.mjs"
