@@ -48,6 +48,29 @@
         "mod"
       ],
       "category": "productivity"
+    },
+    {
+      "name": "git-workflow",
+      "source": "./plugins/git-workflow",
+      "description": "Teaches Claude to treat version control as a deliverable — atomic conventional commits split from a working tree, branch history made legible without interactive rebase, and pull requests that describe the change rather than the diff, with hooks that route version-control requests to it and block the irreversible mistakes",
+      "version": "0.2.0",
+      "author": {
+        "name": "bobtat"
+      },
+      "license": "MIT",
+      "keywords": [
+        "git",
+        "commits",
+        "conventional-commits",
+        "atomic-commits",
+        "rebase",
+        "git-history",
+        "pull-requests",
+        "github",
+        "gh-cli",
+        "code-review"
+      ],
+      "category": "workflow"
     }
   ]
 }
