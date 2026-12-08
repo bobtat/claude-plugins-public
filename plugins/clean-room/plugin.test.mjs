@@ -122,3 +122,8 @@ test('the judge takes a test that an outline names without describing as present
   assert.match(agents[2][1], /outline[^\n]*leaves out its steps[^\n]*take the test as present[^\n]*not count/i);
   assert.match(read('README.md'), /does not compare the tests of a plan/i);
 });
+test('the README says a search is checked when it is made, and what is refused for its size', () => {
+  const r = read('README.md');
+  assert.match(r, /made after the check began, or one under `node_modules`/);
+  assert.match(r, /more than 5,000 folders under it is refused/);
+});
