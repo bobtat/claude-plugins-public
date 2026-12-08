@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  canon, same, isInside, isExcluded, hasExcludedSegment, kindOf, findDefaultTarget, initRun, loadRun, addSources,
+  canon, same, isInside, isExcluded, hasExcludedSegment, runsRoot, ownedByUs, kindOf, findDefaultTarget, initRun, loadRun, addSources,
   openRuns, openRunFor, markRebuild, closeRun, claim, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
 } from './run.mjs';
 import {makeRepo, tmp, reEscape, alt, shortNameOf} from './fixtures.mjs';
@@ -222,4 +222,15 @@ test('a specs or plans folder at the top of the repository is refused: it would 
   const repo = tmp(); fs.mkdirSync(path.join(repo, '.git')); fs.mkdirSync(path.join(repo, 'specs'));
   const spec = path.join(repo, 'specs', 'x.md'); fs.writeFileSync(spec, '# x\n');
   assert.throws(() => initRun({target: spec, cwd: repo, root: path.join(tmp(), 'runs')}), /top of the repository/);
+});
+test('the default runs folder is one user\'s own', () => {
+  const name = path.basename(runsRoot({}));
+  assert.equal(name, process.getuid ? `clean-room-${process.getuid()}` : 'clean-room');
+  assert.equal(path.basename(runsRoot({CLEAN_ROOM_RUNS: path.join(tmp(), 'mine')})), 'mine');
+  const {repo, spec, root} = fresh(); initRun({target: spec, cwd: repo, root});
+  assert.equal(ownedByUs(root), true); assert.equal(ownedByUs(path.join(root, 'absent')), true);
+  if (process.getuid) {
+    assert.equal(fs.statSync(root).mode & 0o077, 0);
+    assert.equal(ownedByUs(root, process.getuid() + 1), false);
+  }
 });
