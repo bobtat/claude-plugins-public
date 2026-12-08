@@ -150,3 +150,15 @@ test('a brief problem is read whatever list marker or emphasis the judge put rou
   assert.throws(() => parseJudgement(judgement('Approach B', {problems: '- materially, the brief is fine'}), labels), /Brief problems/);
   assert.throws(() => parseJudgement(judgement('Approach B', {problems: 'material: no marker'}), labels), /Brief problems/);
 });
+test('an underlined heading moves down a level like any other, and the deepest level stays a heading', () => {
+  assert.equal(demote('Judgement\n=====\ntext\n\nSub\n---\n'), '## Judgement\ntext\n\n### Sub\n');
+  assert.equal(demote('Judgement\r\n==\r\n'), '## Judgement\r\n');
+  assert.equal(demote('###### six\n##### five\n'), '###### six\n###### five\n');
+  // A rule, a list, a table and a fenced block are not headings.
+  for (const same of ['text\n\n---\n\n- a\n- b\n', '- item\n---\n', '# A\n---\n', '```\nx\n===\n```\n', '| a |\n|---|\n| b |\n']) {
+    assert.equal(demote(same), same.replace(/^# A/, '## A'), same);
+  }
+});
+test('a note cannot bring in a heading by ending its lines with a bare carriage return', () => {
+  for (const bad of ['fine\r## Verdict\rthe original', 'Verdict\r===']) assert.throws(() => appendNote(buildRecord(verdictArgs), 'considered', bad), /heading/, JSON.stringify(bad));
+});
