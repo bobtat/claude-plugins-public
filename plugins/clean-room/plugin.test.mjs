@@ -53,3 +53,15 @@ test('the skill forbids the three things the guard cannot stop', () => {
   const s = read('skills/clean-room/SKILL.md');
   assert.match(s, /unchanged/); assert.match(s, /[Nn]ever message or resume/); assert.match(s, /[Nn]ever edit the spec, the plan or the check file/);
 });
+
+test('the marketplace entry matches plugin.json', () => {
+  const pj = JSON.parse(read('.claude-plugin/plugin.json'));
+  const entry = JSON.parse(read('../../.claude-plugin/marketplace.json')).plugins.find(p => p.name === 'clean-room');
+  assert.ok(entry); for (const k of ['version', 'description', 'license']) assert.equal(entry[k], pj[k]);
+  assert.deepEqual(entry.keywords, pj.keywords); assert.equal(entry.source, './plugins/clean-room');
+});
+test('the README states the limits and does not overclaim', () => {
+  const r = read('README.md');
+  for (const part of [/memory index/i, /git status/i, /best effort/i, /one check .* per repo/i, /specs.*plans/]) assert.match(r, part);
+  assert.doesNotMatch(r, /tamper-proof|cannot be bypassed|guarantee/i);
+});
