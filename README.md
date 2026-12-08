@@ -29,4 +29,5 @@ Then install a plugin:
 
 - `.claude-plugin/marketplace.json` — the marketplace manifest
 - `plugins/<name>/` — one directory per plugin, each with its own `.claude-plugin/plugin.json`
+- `tests/clean-room-fixture/` — the live checks of `clean-room`: a toy repository whose spec and plan carry marker strings, and scripts that look for a leak to the blind agents and for a judge that favours a position or a way of writing (run by hand; they spend tokens)
 - `tests/cost-ledger-probe/` — a mod that measures the prompt-cache numbers `cost-ledger`'s keep-alive depends on (not shipped with the plugin)
