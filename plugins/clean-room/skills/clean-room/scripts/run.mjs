@@ -71,10 +71,13 @@ export function isInside(child, parentDir) {
   return c === p || c.startsWith(p.endsWith('/') ? p : p + '/');
 }
 
-/** A `.git` or `.claude` segment, or the segments `docs`, `superpowers` in a row. */
+// .superpowers is where superpowers keeps its working files: brainstorm screens, task briefs that quote the plan, review diffs.
+const EXCLUDED_NAMES = ['.git', '.claude', '.superpowers'];
+
+/** A `.git`, `.claude` or `.superpowers` segment, or the segments `docs`, `superpowers` in a row. */
 export function hasExcludedSegment(relative) {
   const parts = slashes(relative).toLowerCase().split('/');
-  return parts.some((part, i) => part === '.git' || part === '.claude' || (part === 'docs' && parts[i + 1] === 'superpowers'));
+  return parts.some((part, i) => EXCLUDED_NAMES.includes(part) || (part === 'docs' && parts[i + 1] === 'superpowers'));
 }
 
 /** Why a clean-room agent may not read this path, or null when it may. */
@@ -85,7 +88,7 @@ export function excludedBy(run, p) {
   if (entry) return entry;
   const relative = c.slice(canon(run.repo).length + 1);
   // Measured from the repo, so a repo that itself lives under .claude/worktrees stays readable.
-  if (hasExcludedSegment(relative)) return 'a .git, .claude or docs/superpowers folder';
+  if (hasExcludedSegment(relative)) return 'a .git, .claude, .superpowers or docs/superpowers folder';
   return null;
 }
 
@@ -131,9 +134,9 @@ export function findDefaultTarget(cwd) {
 }
 
 /**
- * Every directory under the repo whose path ends docs/superpowers, and every .git or .claude
- * directory below the root. The path rules exclude all of these by name anyway; they are listed
- * so that a search starting above one can be refused.
+ * Every directory under the repo whose path ends docs/superpowers, every .superpowers directory,
+ * and every .git or .claude directory below the root. The path rules exclude all of these by name
+ * anyway; they are listed so that a search starting above one can be refused.
  */
 export function findExcludedFolders(repo) {
   const found = [];
@@ -145,10 +148,10 @@ export function findExcludedFolders(repo) {
       if (!entry.isDirectory() || entry.name === 'node_modules') continue;
       const name = entry.name.toLowerCase();
       const full = path.join(dir, entry.name);
-      const excluded = name === '.git' || name === '.claude' || (name === 'superpowers' && path.basename(dir).toLowerCase() === 'docs');
+      const excluded = EXCLUDED_NAMES.includes(name) || (name === 'superpowers' && path.basename(dir).toLowerCase() === 'docs');
       if (!excluded) { walk(full); continue; }
       // The root's own .git and .claude are always listed by the caller.
-      if (dir === repo && name !== 'superpowers') continue;
+      if (dir === repo && (name === '.git' || name === '.claude')) continue;
       // A name canon refuses cannot go into a task file; the path rules still exclude it.
       try { found.push(canon(full)); } catch { /* left out of the list */ }
     }
@@ -269,19 +272,24 @@ export function saveRun(run) {
   fs.renameSync(temp, file);
 }
 
-/** A brief source hides its superpowers folder, or itself when it is kept somewhere else. */
+/**
+ * A file the brief or the original is taken from hides its superpowers folder, or itself when it
+ * is kept somewhere else or when that folder would take the whole repository with it.
+ */
 export function addSources(run, files) {
   for (const file of files) {
     const c = canon(file);
     if (!fs.existsSync(c)) throw new Refusal(`${c} does not exist`);
     const folder = base(parent(c)).toLowerCase();
-    const entry = folder === 'specs' || folder === 'plans' ? parent(parent(c)) : c;
+    const entry = (folder === 'specs' || folder === 'plans') && !isInside(run.repo, parent(parent(c))) ? parent(parent(c)) : c;
     if (!run.excluded.some(e => same(e, entry))) run.excluded.push(entry);
   }
   saveRun(run);
 }
 
-export function addReferences(run, files) {
+/** Replaces the list: a reference left out of a later selection is no longer readable. */
+export function setReferences(run, files) {
+  run.references = [];
   for (const file of files) {
     const c = canon(file);
     if (!fs.existsSync(c)) throw new Refusal(`${c} does not exist`);

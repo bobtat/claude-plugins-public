@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  canon, same, isInside, isExcluded, kindOf, findDefaultTarget, initRun, loadRun, addSources,
+  canon, same, isInside, isExcluded, hasExcludedSegment, kindOf, findDefaultTarget, initRun, loadRun, addSources,
   openRuns, openRunFor, markRebuild, closeRun, claim, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
 } from './run.mjs';
 import {makeRepo, tmp, reEscape, alt, shortNameOf} from './fixtures.mjs';
@@ -208,4 +208,13 @@ test('a rebuild keeps the number of alternatives the first run was given', () =>
   const {repo, spec, root} = fresh();
   const first = initRun({target: spec, cwd: repo, root, alternatives: 3}); markRebuild(first);
   assert.equal(initRun({target: spec, cwd: repo, root, rebuild: first.dir}).alternatives, 3);
+});
+test('superpowers\' working folder .superpowers is excluded at any depth, and listed when it exists', () => {
+  const {repo, spec, root} = fresh();
+  for (const d of ['.superpowers/sdd/plan', 'packages/x/.superpowers/brainstorm']) fs.mkdirSync(path.join(repo, d), {recursive: true});
+  const run = initRun({target: spec, cwd: repo, root});
+  for (const d of ['.superpowers', 'packages/x/.superpowers']) assert.ok(run.excluded.some(e => same(e, path.join(repo, d))), d);
+  assert.ok(hasExcludedSegment('.superpowers/sdd/plan/task-1-brief.md')); assert.ok(hasExcludedSegment('a/.SUPERPOWERS/b'));
+  fs.rmSync(path.join(repo, '.superpowers'), {recursive: true}); const later = {...run, excluded: []};
+  assert.ok(isExcluded(later, path.join(repo, '.superpowers/sdd/plan/task-1-brief.md')));      // made after init: still out of bounds
 });

@@ -70,7 +70,7 @@ Three agents do the work: `blind-designer`, `blind-planner` and `judge`. A `PreT
 | `Write` | Its one output file, once |
 | Anything else | Refused |
 
-The excluded paths are the document's whole superpowers folder (specs, plans, checks and whatever else is there), every other `docs/superpowers` folder in the repository, every `.git` and `.claude` folder, and everything outside the repository. The prompt is one line naming a task file, and the task file holds paths only, so the session has no place to add a hint.
+The excluded paths are the document's whole superpowers folder (specs, plans, checks and whatever else is there), every other `docs/superpowers` folder in the repository, every `.git`, `.claude` and `.superpowers` folder (the last is where superpowers keeps brainstorm screens, task briefs and review diffs), any other file the brief or the original was taken from, and everything outside the repository. The prompt is one line naming a task file, and the task file holds paths only, so the session has no place to add a hint.
 
 The guard writes a stamp when it lets a spawn through and when the agent reads its task file. A check with no guard stamps is recorded `void`: if the hook did not run, the record says so instead of presenting a verdict.
 
