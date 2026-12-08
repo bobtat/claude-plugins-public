@@ -128,3 +128,8 @@ test('an abandoned record keeps the judgement, under a heading that says it is n
   assert.match(r, /## Judgement \(not recorded as a verdict\)\n\n### Per requirement/); assert.match(r, /## Labels\n/);
   assert.doesNotMatch(r, /^## Judgement$/m);
 });
+test('"none" is read through a list marker, emphasis or code marks, and nothing looser', () => {
+  for (const seen of ['- none', '* None.', '**none**', '`none`', '- **None**', '_none_']) assert.deepEqual(seenExcluded(alt(1, {seen})), [], seen);
+  for (const seen of ['None seen.', 'N/A', '- none\n- docs/superpowers/specs/x.md']) assert.ok(seenExcluded(alt(1, {seen})).length > 0, seen);
+  assert.deepEqual(parseJudgement(judgement('Approach B', {problems: '- none'}), labels).problems, []);
+});
