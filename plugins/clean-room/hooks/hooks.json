@@ -1,0 +1,17 @@
+{
+  "description": "Holds clean-room's own agents to their task files and the repo outside the excluded paths, and checks each spawn of them. Every other agent and session passes straight through.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Grep|Glob|Write|Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
