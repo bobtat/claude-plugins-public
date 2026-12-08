@@ -71,6 +71,25 @@
         "code-review"
       ],
       "category": "workflow"
+    },
+    {
+      "name": "clean-room",
+      "source": "./plugins/clean-room",
+      "description": "Checks a superpowers design doc or implementation plan by having fresh agents design from the requirements alone, then a fresh judge compare the results with the original — so alternatives are not shaped by the first design",
+      "version": "0.1.0",
+      "author": {
+        "name": "bobtat"
+      },
+      "license": "MIT",
+      "keywords": [
+        "design-review",
+        "planning",
+        "superpowers",
+        "alternatives",
+        "second-opinion",
+        "subagents"
+      ],
+      "category": "workflow"
     }
   ]
 }

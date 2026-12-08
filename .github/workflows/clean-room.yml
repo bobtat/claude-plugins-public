@@ -1,0 +1,38 @@
+name: clean-room
+
+# Unlike agentic-qa's workflow this one is limited by path: main's ruleset does
+# not require its checks, so a pull request that leaves clean-room alone has
+# nothing to wait for.
+on:
+  pull_request:
+    paths:
+      - 'plugins/clean-room/**'
+      - '.claude-plugin/marketplace.json'
+      - '.github/workflows/clean-room.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clean-room-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Named apart from agentic-qa's "test (<os>)": main's ruleset requires checks
+    # by that name, and this job's result must not be read as theirs.
+    name: clean-room (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The script and the guard compare paths, and Windows paths (drive
+        # letters, short names, letter case) take branches that Linux never does.
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Run tests
+        run: node --test "plugins/clean-room/**/*.test.mjs"
