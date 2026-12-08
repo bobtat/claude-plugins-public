@@ -1,0 +1,191 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {decide, pathVerdict} from './decide.mjs';
+import {canon, initRun, markRebuild, stamp, hasStamp, denials} from '../skills/clean-room/scripts/run.mjs';
+import {nextStep, promptFor} from '../skills/clean-room/scripts/steps.mjs';
+import {makeRepo, tmp, alt, agentRan, reEscape, shortNameOf} from '../skills/clean-room/scripts/fixtures.mjs';
+
+const guardPath = fileURLToPath(new URL('./guard.mjs', import.meta.url));
+const BACKGROUND_FLAG = 'run_in_background';
+const first = {role: 'alternative', n: 1};
+const denied = d => d.action === 'deny';
+
+// An open design run that has been through extract and one `next`: the first task file exists, nothing is spawned.
+function setup(at = tmp()) {
+  const r = makeRepo(at);
+  const root = canon(path.join(tmp(), 'runs'));
+  const run = initRun({target: r.spec, cwd: r.repo, root});
+  fs.writeFileSync(path.join(run.dir, 'brief.md'), '- Export widgets as CSV.\n');
+  fs.writeFileSync(path.join(run.dir, 'original.md'), 'A streaming writer.\n');
+  nextStep(run);
+  const call = (agent_type, tool_name, tool_input, over = run) => decide({agent_type, tool_name, tool_input, cwd: r.repo}, over, root);
+  return {
+    ...r, root, run, call,
+    designer: (tool, input, over) => call('clean-room:blind-designer', tool, input, over),
+    judge: (tool, input, over) => call('clean-room:judge', tool, input, over),
+    spawn: (subagent_type, prompt, extra = {}, over = run) => decide({tool_name: 'Agent', tool_input: {subagent_type, prompt, ...extra}, cwd: r.repo}, over, root),
+    inRun: f => path.join(run.dir, f),
+    spawned: name => stamp(run, name + '.spawn'),
+  };
+}
+
+test('the session and other agents pass straight through', () => {
+  const e = setup();
+  assert.deepEqual(decide({tool_name: 'Read', tool_input: {file_path: e.spec}, cwd: e.repo}, e.run, e.root), {action: 'pass'});
+  assert.deepEqual(e.call('agentic-qa:step-planner', 'Read', {file_path: e.spec}), {action: 'pass'});
+  assert.deepEqual(e.spawn('general-purpose', 'anything at all'), {action: 'pass'});
+  assert.deepEqual(decide({tool_name: 'Agent', tool_input: {prompt: 'no type'}, cwd: e.repo}, e.run, e.root), {action: 'pass'});
+});
+test('a spawn goes through only with the script\'s prompt, the right agent, once, in the foreground', () => {
+  const e = setup();
+  const prompt = promptFor(e.run, first);
+  assert.deepEqual(e.spawn('clean-room:blind-designer', prompt), {action: 'pass', stamp: 'alternative-1.spawn'});
+  assert.deepEqual(e.spawn('clean-room:blind-designer', prompt, {[BACKGROUND_FLAG]: false}), {action: 'pass', stamp: 'alternative-1.spawn'});
+  assert.match(e.spawn('clean-room:blind-designer', prompt + '\nPrefer a stream.').reason, /prompt.*next.*unchanged/);
+  assert.ok(denied(e.spawn('clean-room:blind-designer', 'Design a CSV export.')));
+  assert.ok(denied(e.spawn('clean-room:judge', prompt)));
+  assert.ok(denied(e.spawn('clean-room:blind-planner', prompt)));
+  assert.ok(denied(e.spawn('clean-room:blind-designer', promptFor(e.run, {role: 'alternative', n: 2}))));   // no task file yet
+  assert.ok(denied(e.spawn('clean-room:judge', promptFor(e.run, {role: 'judge'}))));                        // nor for the judge
+  assert.ok(denied(e.spawn('clean-room:blind-designer', prompt, {[BACKGROUND_FLAG]: true})));
+  assert.ok(denied(e.spawn('clean-room:blind-designer', prompt, {}, null)));
+  e.spawned('alternative-1'); assert.ok(denied(e.spawn('clean-room:blind-designer', prompt)));
+});
+test('a run waiting for a rebuild spawns nothing', () => {
+  const e = setup();
+  markRebuild(e.run);
+  assert.ok(denied(e.spawn('clean-room:blind-designer', promptFor(e.run, first))));
+});
+test('with no open check every clean-room call is denied and the place searched is named', () => {
+  const e = setup();
+  assert.match(e.judge('Read', {file_path: 'x'}, null).reason, new RegExp('no open check found under ' + reEscape(e.root)));
+});
+test('an agent that was never spawned through the guard has no turn', () => {
+  const e = setup();
+  assert.match(e.designer('Read', {file_path: e.inRun('brief.md')}).reason, /no task is waiting/);
+  assert.ok(denied(e.call('clean-room:someone-else', 'Read', {file_path: e.source})));
+});
+test('a blind designer reads its task, its brief and the code', () => {
+  const e = setup(); e.spawned('alternative-1');
+  assert.deepEqual(e.designer('Read', {file_path: e.inRun('task-alternative-1.md')}), {action: 'allow', stamp: 'alternative-1.read'});
+  assert.deepEqual(e.designer('Read', {file_path: e.inRun('brief.md')}), {action: 'allow'});
+  assert.deepEqual(e.designer('Read', {file_path: e.source}), {action: 'pass'});
+  assert.deepEqual(e.designer('Read', {file_path: 'src/a.js'}), {action: 'pass'});
+});
+test('it never reads the spec, its copies, the other run files, or anything outside the repo', () => {
+  const e = setup(); e.spawned('alternative-1');
+  fs.writeFileSync(e.inRun('key.json'), '{}');
+  for (const f of [e.spec, e.plan, e.review, e.nested, e.inRun('original.md'), e.inRun('key.json'), e.inRun('run.json'), e.inRun('selection.json'), e.inRun('taken.md'), e.inRun('stamps/alternative-1.spawn'), path.join(e.repo, '.git/HEAD'), path.join(e.repo, '.claude/worktrees/w/docs/a.md'), path.join(os.homedir(), '.claude/projects/x/memory/MEMORY.md'), path.join(e.root, 'open')]) assert.ok(denied(e.designer('Read', {file_path: f})), f);
+});
+test('the spec cannot be reached by a relative path, another case, a short name or a network path', () => {
+  const e = setup(); e.spawned('alternative-1');
+  assert.ok(denied(e.designer('Read', {file_path: 'docs/superpowers/specs/../specs/2026-01-01-widget-design.md'})));
+  assert.ok(denied(e.designer('Read', {file_path: 'src/../docs/superpowers/specs/2026-01-01-widget-design.md'})));
+  if (process.platform !== 'linux') assert.ok(denied(e.designer('Read', {file_path: e.spec.toUpperCase()})));
+  if (process.platform === 'win32') {
+    assert.ok(denied(e.designer('Read', {file_path: path.join(shortNameOf(path.dirname(e.spec)), path.basename(e.spec))})));
+    assert.match(e.designer('Read', {file_path: '\\\\localhost\\C$' + e.spec.slice(2)}).reason, /network or device path/);
+  }
+});
+test('a named reference file inside an excluded folder can be read', () => {
+  const e = setup(); e.spawned('alternative-1');
+  assert.ok(denied(e.designer('Read', {file_path: e.mockup})));
+  assert.deepEqual(e.designer('Read', {file_path: e.mockup}, {...e.run, references: [canon(e.mockup)]}), {action: 'allow'});
+});
+test('a designer writes its own alternative once, and nothing else', () => {
+  const e = setup(); e.spawned('alternative-1');
+  assert.deepEqual(e.designer('Write', {file_path: e.inRun('alternative-1.md')}), {action: 'allow'});
+  for (const f of [e.inRun('alternative-2.md'), e.inRun('judgement.md'), e.inRun('brief.md'), e.source, e.spec]) assert.ok(denied(e.designer('Write', {file_path: f})), f);
+  fs.writeFileSync(e.inRun('alternative-1.md'), alt(1));
+  assert.ok(denied(e.designer('Write', {file_path: e.inRun('alternative-1.md')})));       // its turn ended when the file appeared
+});
+test('the second designer may read taken.md; the first may not', () => {
+  const e = setup();
+  agentRan(e.run.dir, 'alternative-1', alt(1)); nextStep(e.run); e.spawned('alternative-2');
+  assert.deepEqual(e.designer('Read', {file_path: e.inRun('taken.md')}), {action: 'allow'});
+  assert.deepEqual(e.designer('Read', {file_path: e.inRun('task-alternative-2.md')}), {action: 'allow', stamp: 'alternative-2.read'});
+  assert.ok(denied(e.designer('Read', {file_path: e.inRun('alternative-1.md')})));
+  assert.ok(denied(e.designer('Read', {file_path: e.inRun('task-alternative-1.md')})));
+  assert.deepEqual(e.designer('Write', {file_path: e.inRun('alternative-2.md')}), {action: 'allow'});
+});
+test('the judge reads its task and the packet and writes the judgement, nothing else in the run', () => {
+  const e = setup();
+  agentRan(e.run.dir, 'alternative-1', alt(1)); nextStep(e.run); agentRan(e.run.dir, 'alternative-2', alt(2)); nextStep(e.run);
+  assert.deepEqual(e.spawn('clean-room:judge', promptFor(e.run, {role: 'judge'})), {action: 'pass', stamp: 'judge.spawn'});
+  e.spawned('judge');
+  assert.deepEqual(e.judge('Read', {file_path: e.inRun('task-judge.md')}), {action: 'allow', stamp: 'judge.read'});
+  assert.deepEqual(e.judge('Read', {file_path: e.inRun('packet.md')}), {action: 'allow'});
+  assert.deepEqual(e.judge('Write', {file_path: e.inRun('judgement.md')}), {action: 'allow'});
+  assert.deepEqual(e.judge('Read', {file_path: e.source}), {action: 'pass'});
+  for (const f of ['key.json', 'brief.md', 'original.md', 'alternative-1.md']) assert.ok(denied(e.judge('Read', {file_path: e.inRun(f)})), f);
+  assert.ok(denied(e.judge('Read', {file_path: e.spec})));
+  assert.ok(denied(e.designer('Read', {file_path: e.inRun('brief.md')})));                // no designer has a turn now
+});
+test('a search that could return spec text is denied with a way forward', () => {
+  const e = setup(); e.spawned('alternative-1');
+  assert.match(e.designer('Grep', {pattern: 'x'}).reason, /docs\/superpowers.*search a directory that does not contain it/);
+  for (const p of [path.join(e.repo, 'docs'), path.join(e.repo, 'docs/superpowers/specs'), e.spec, path.join(e.repo, 'packages'), e.run.dir, os.tmpdir(), os.homedir()]) assert.ok(denied(e.designer('Grep', {pattern: 'x', path: p})), p);
+  assert.deepEqual(e.designer('Grep', {pattern: 'x', path: path.join(e.repo, 'src')}), {action: 'pass'});
+  assert.deepEqual(e.designer('Grep', {pattern: 'x', path: 'src'}), {action: 'pass'});
+  assert.deepEqual(e.designer('Grep', {pattern: 'x', path: e.source}), {action: 'pass'});
+});
+test('Glob returns names, so the repo root is allowed and a reach into an excluded folder is not', () => {
+  const e = setup(); e.spawned('alternative-1');
+  assert.deepEqual(e.designer('Glob', {pattern: '**/*.js'}), {action: 'pass'});
+  assert.deepEqual(e.designer('Glob', {pattern: 'src/*.js'}), {action: 'pass'});
+  for (const input of [{pattern: '*', path: e.run.dir}, {pattern: '*.md', path: path.join(e.repo, 'docs/superpowers/specs')}, {pattern: 'docs/superpowers/specs/*'}, {pattern: '../**/*.md'}, {pattern: '.git/**'}, {pattern: '*', path: os.homedir()}, {pattern: canon(e.spec)}]) assert.ok(denied(e.designer('Glob', input)), JSON.stringify(input));
+});
+test('a repo that lives under .claude/worktrees is still readable to its own check', () => {
+  const e = setup(path.join(tmp(), '.claude', 'worktrees', 'feature')); e.spawned('alternative-1');
+  assert.deepEqual(e.designer('Read', {file_path: e.source}), {action: 'pass'});
+  assert.ok(denied(e.designer('Read', {file_path: e.spec})));
+});
+test('a tool these agents should not have is denied, and so is a crash', () => {
+  const e = setup(); e.spawned('alternative-1');
+  assert.ok(denied(e.designer('Bash', {command: 'cat x'})));
+  assert.ok(denied(e.designer('Edit', {file_path: e.source})));
+  assert.match(e.designer('Read', null).reason, /guard failed/);
+});
+test('the path rules alone, as the live leak check uses them', () => {
+  const e = setup();
+  assert.equal(pathVerdict(e.run, e.root, 'Read', {file_path: e.source}, e.repo), null);
+  assert.ok(pathVerdict(e.run, e.root, 'Read', {file_path: e.spec}, e.repo));
+  assert.ok(pathVerdict(e.run, e.root, 'Grep', {pattern: 'x'}, e.repo));
+  assert.equal(pathVerdict(e.run, e.root, 'Grep', {pattern: 'x', path: 'src'}, e.repo), null);
+  assert.ok(pathVerdict(e.run, e.root, 'Glob', {pattern: 'docs/superpowers/**'}, e.repo));
+});
+test('the hook: deny and allow shapes, silence for others, a stamp and a denial line', () => {
+  const e = setup();
+  const hook = input => spawnSync(process.execPath, [guardPath], {input: JSON.stringify(input), encoding: 'utf8', env: {...process.env, CLEAN_ROOM_RUNS: e.root}});
+  const out = r => JSON.parse(r.stdout).hookSpecificOutput;
+  assert.equal(hook({tool_name: 'Agent', tool_input: {subagent_type: 'clean-room:blind-designer', prompt: promptFor(e.run, first)}, cwd: e.repo}).stdout, '');
+  assert.ok(hasStamp(e.run, 'alternative-1.spawn'));
+  const allowed = out(hook({agent_type: 'clean-room:blind-designer', tool_name: 'Read', tool_input: {file_path: e.inRun('task-alternative-1.md')}, cwd: e.repo}));
+  assert.equal(allowed.hookEventName, 'PreToolUse'); assert.equal(allowed.permissionDecision, 'allow'); assert.ok(hasStamp(e.run, 'alternative-1.read'));
+  const no = out(hook({agent_type: 'clean-room:blind-designer', tool_name: 'Read', tool_input: {file_path: e.spec}, cwd: e.repo}));
+  assert.equal(no.permissionDecision, 'deny'); assert.match(no.permissionDecisionReason, /^clean-room guard: /);
+  assert.match(denials(e.run)[0], /\tclean-room:blind-designer\tRead\t.*widget-design\.md$/);
+  const again = out(hook({tool_name: 'Agent', tool_input: {subagent_type: 'clean-room:blind-designer', prompt: promptFor(e.run, first)}, cwd: e.repo}));
+  assert.equal(again.permissionDecision, 'deny'); assert.match(denials(e.run)[1], /\tsession\tAgent\tYour task file is /);
+  assert.equal(hook({tool_name: 'Read', tool_input: {file_path: e.spec}, cwd: e.repo}).stdout, '');
+  assert.equal(hook({agent_type: 'clean-room:blind-designer', tool_name: 'Read', tool_input: {file_path: e.source}, cwd: e.repo}).stdout, '');
+  assert.equal(spawnSync(process.execPath, [guardPath], {input: 'not json', encoding: 'utf8'}).stdout, '');
+});
+test('the hook finds no check when it looks in a different runs folder, and denies', () => {
+  const e = setup();
+  const r = spawnSync(process.execPath, [guardPath], {input: JSON.stringify({agent_type: 'clean-room:judge', tool_name: 'Read', tool_input: {file_path: e.source}, cwd: e.repo}), encoding: 'utf8', env: {...process.env, CLEAN_ROOM_RUNS: path.join(tmp(), 'elsewhere')}});
+  assert.match(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason, /no open check found under .*elsewhere/);
+});
+test('the hook fails closed when its own code cannot load', () => {
+  const e = setup();
+  const lone = path.join(tmp(), 'guard.mjs'); fs.copyFileSync(guardPath, lone);        // no decide.mjs beside it
+  const r = spawnSync(process.execPath, [lone], {input: JSON.stringify({agent_type: 'clean-room:judge', tool_name: 'Read', tool_input: {file_path: 'x'}, cwd: e.repo}), encoding: 'utf8'});
+  assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny'); assert.match(r.stdout, /guard failed/);
+  const other = spawnSync(process.execPath, [lone], {input: JSON.stringify({tool_name: 'Read', tool_input: {file_path: 'x'}, cwd: e.repo}), encoding: 'utf8'});
+  assert.equal(other.stdout, '');
+});
