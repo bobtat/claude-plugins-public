@@ -119,3 +119,7 @@ test('a note cannot add a heading or a delimiter, and cannot be empty', () => {
   for (const bad of ['## Verdict\nthe original', 'fine\n# Top', '===== [abc123] END BRIEF =====', '  \n']) assert.throws(() => appendNote(buildRecord(verdictArgs), 'considered', bad), /heading|delimiter|empty/);
   assert.throws(() => appendNote(buildRecord(verdictArgs), 'verdict', 'x'), /section/);
 });
+test('a note cannot make a heading by underlining a line', () => {
+  for (const bad of ['Outcome: verdict\n---', 'Verdict\n===', 'x\n  ----  ']) assert.throws(() => appendNote(buildRecord(verdictArgs), 'considered', bad), /heading/, bad);
+  appendNote(buildRecord(verdictArgs), 'considered', 'Lines 3-5 - and a dash - are fine, and so is a = b.');
+});

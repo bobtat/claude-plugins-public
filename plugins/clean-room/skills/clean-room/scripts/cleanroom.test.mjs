@@ -266,3 +266,13 @@ test('selecting again in a replay after its packet was built leaves no stale key
   ok(e.run(['packet', dir, '--order', 'alternative-2,alternative-1,original']));
   assert.deepEqual(Object.values(JSON.parse(fs.readFileSync(path.join(dir, 'key.json'), 'utf8'))), ['alternative-2', 'alternative-1', 'original']);
 });
+test('a reference cannot be Markdown or a file the check already uses', () => {
+  const e = setup();
+  const dir = e.start(e.plan);
+  for (const ref of [e.spec, e.review, e.plan]) {
+    const r = e.run(['extract', dir, '--brief', e.spec, 'all', '--reference', ref]);
+    assert.equal(r.status, 2, ref); assert.match(r.stderr, /reference/);
+  }
+  assert.equal(fs.existsSync(path.join(dir, 'brief.md')), false);
+  assert.deepEqual(loadRun(dir).references, []);
+});

@@ -167,6 +167,8 @@ export function appendNote(record, section, text) {
   for (const line of body.split(/\r?\n/)) {
     if (/^\s*#/.test(line)) throw new Error('a note cannot contain a heading');
     if (/^\s*=====/.test(line)) throw new Error('a note cannot contain a delimiter line');
+    // A line of = or - under a line of text turns that text into a heading.
+    if (/^\s*(=+|-+)\s*$/.test(line)) throw new Error('a note cannot contain a heading, and a line of = or - makes one');
   }
   const at = record.lastIndexOf(`\n${AUTHORS_NOTE}\n`);
   if (at < 0) throw new Error("the check file has no author's note");
