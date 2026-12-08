@@ -142,3 +142,11 @@ test('the record of a repository at the root of a drive names the target in full
   assert.match(r, /\nTarget: docs\/superpowers\/specs\/x\.md\n/);
   assert.match(r, /brief — docs\/superpowers\/specs\/x\.md: 3-5/);
 });
+test('a brief problem is read whatever list marker or emphasis the judge put round its severity', () => {
+  for (const line of ['- **material:** no size limit is stated', '* material: no size limit is stated', '- **Material**: no size limit is stated', '+ _material_ : no size limit is stated', '- `material`: no size limit is stated']) {
+    const {problems} = parseJudgement(judgement('Approach B', {problems: `${line}\n  and it matters\n- *minor:* a typo`}), labels);
+    assert.deepEqual(problems, [{severity: 'material', text: '- material: no size limit is stated\n  and it matters'}, {severity: 'minor', text: '- minor: a typo'}], line);
+  }
+  assert.throws(() => parseJudgement(judgement('Approach B', {problems: '- materially, the brief is fine'}), labels), /Brief problems/);
+  assert.throws(() => parseJudgement(judgement('Approach B', {problems: 'material: no marker'}), labels), /Brief problems/);
+});

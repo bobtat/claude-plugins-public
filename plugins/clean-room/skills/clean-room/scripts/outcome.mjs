@@ -34,8 +34,9 @@ export function parseJudgement(text, labels) {
   const problems = [];
   if (!isNone(bodies['Brief problems'])) {
     for (const line of bodies['Brief problems'].split('\n')) {
-      const item = /^- (material|minor):/i.exec(line);
-      if (item) problems.push({severity: item[1].toLowerCase(), text: line});
+      // A judge decorates as it likes: "* material:", "- **Material:**". The verdict line is read as loosely.
+      const item = /^[-*+] +[*_`]*(material|minor)[*_`]* *:[*_`]* */i.exec(line);
+      if (item) problems.push({severity: item[1].toLowerCase(), text: `- ${item[1].toLowerCase()}: ${line.slice(item[0].length)}`});
       else if (line.trim() === '' || (/^\s/.test(line) && problems.length > 0)) {
         if (problems.length > 0 && line.trim() !== '') problems[problems.length - 1].text += '\n' + line;
       } else {
