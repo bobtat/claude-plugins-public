@@ -21,7 +21,15 @@ const parent = p => path.posix.dirname(p);
 const base = p => path.posix.basename(p);
 
 export function runsRoot(env = process.env) {
-  return canon(env.CLEAN_ROOM_RUNS || path.join(os.tmpdir(), 'clean-room'));
+  // Linux shares one temporary folder between its users, so the default folder carries the user's id.
+  const own = process.getuid ? `clean-room-${process.getuid()}` : 'clean-room';
+  return canon(env.CLEAN_ROOM_RUNS || path.join(os.tmpdir(), own));
+}
+
+/** False when the folder exists and belongs to another user. Windows gives each user a temporary folder and has no user id to compare. */
+export function ownedByUs(dir, uid = process.getuid?.()) {
+  if (uid === undefined) return true;
+  try { return fs.statSync(dir).uid === uid; } catch { return true; }
 }
 
 /**
@@ -184,6 +192,9 @@ export function initRun({target, cwd, alternatives, root = runsRoot(), now = new
   if (isInside(repo, superpowers)) {
     throw new Refusal(`${t} is in a ${base(parent(t))} folder at the top of the repository, which would put the whole repository out of the blind agents' reach; keep it in a folder of its own, such as docs/superpowers/${base(parent(t))}`);
   }
+  // For this user alone: the brief and the original of a document that may be private are kept here.
+  fs.mkdirSync(root, {recursive: true, mode: 0o700});
+  if (!ownedByUs(root)) throw new Refusal(`${slashes(String(root))} belongs to another user; set CLEAN_ROOM_RUNS to a folder of your own`);
   const stampName = now.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
   const dir = slashes(path.join(canon(root), `${stampName}-${crypto.randomBytes(3).toString('hex')}`));
 
