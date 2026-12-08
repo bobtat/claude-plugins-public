@@ -104,7 +104,18 @@ export function decideOutcome({alternatives, judgement, key, stamps, replay, has
 export function demote(text) {
   const doc = parseDoc(text);
   const lines = [...doc.raw];
-  for (const h of doc.headings) lines[h.line - 1] = lines[h.line - 1].replace('#', '##');
+  // Seven # are not a heading, so the deepest level stays where it is.
+  for (const h of doc.headings) if (h.level < 6) lines[h.line - 1] = lines[h.line - 1].replace('#', '##');
+  // A line of = or - under a line of text makes that text a heading as well. It becomes a # heading one level down.
+  const underline = line => /^ {0,3}(=+|-+)[ \t]*\r?\n?$/.exec(line);
+  const fenced = n => doc.fences.some(f => n >= f.start && n <= f.end);
+  for (let n = 2; n <= doc.raw.length; n++) {
+    const under = underline(doc.raw[n - 1]);
+    const above = doc.raw[n - 2];
+    if (!under || fenced(n) || fenced(n - 1) || above.trim() === '' || underline(above) || /^ {0,3}([-*+>|#]|\d+[.)])/.test(above)) continue;
+    lines[n - 2] = `${under[1][0] === '=' ? '##' : '###'} ${above.trimStart()}`;
+    lines[n - 1] = '';
+  }
   return lines.join('');
 }
 
@@ -172,7 +183,8 @@ export function appendNote(record, section, text) {
   if (section !== 'considered' && section !== 'corrections') throw new Error('the section must be considered or corrections');
   const body = text.trim();
   if (body === '') throw new Error('the note is empty');
-  for (const line of body.split(/\r?\n/)) {
+  // Markdown ends a line at a bare carriage return too.
+  for (const line of body.split(/\r\n|\r|\n/)) {
     if (/^\s*#/.test(line)) throw new Error('a note cannot contain a heading');
     if (/^\s*=====/.test(line)) throw new Error('a note cannot contain a delimiter line');
     // A line of = or - under a line of text turns that text into a heading.
