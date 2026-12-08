@@ -70,19 +70,21 @@ Three agents do the work: `blind-designer`, `blind-planner` and `judge`. A `PreT
 | `Write` | Its one output file, once |
 | Anything else | Refused |
 
-The excluded paths are the document's whole superpowers folder (specs, plans, checks and whatever else is there), every other `docs/superpowers` folder in the repository, `.git`, `.claude`, and everything outside the repository. The prompt is one line naming a task file, and the task file holds paths only, so the session has no place to add a hint.
+The excluded paths are the document's whole superpowers folder (specs, plans, checks and whatever else is there), every other `docs/superpowers` folder in the repository, every `.git` and `.claude` folder, and everything outside the repository. The prompt is one line naming a task file, and the task file holds paths only, so the session has no place to add a hint.
 
 The guard writes a stamp when it lets a spawn through and when the agent reads its task file. A check with no guard stamps is recorded `void`: if the hook did not run, the record says so instead of presenting a verdict.
 
-Every other agent and session passes straight through the guard.
+Every other agent and session passes straight through the guard. The hook still starts for each `Read`, `Grep`, `Glob`, `Write` and `Agent` call in a session where the plugin is installed, and exits at once when the call is not one of this plugin's.
 
 ## Limits
 
 - **The memory index and git status reach the blind agents.** Claude Code gives every subagent the project's memory index and a git status with recent commit subjects. A memory entry or a commit subject that describes the design reaches them, and the plugin cannot remove it.
 - **They keep `CLAUDE.md`,** on purpose: a design that ignores the project's rules is not a fair alternative.
 - **Blinding of the judge is best effort.** Labels are shuffled and the sections that would identify a blind agent are removed, but an approach can give away where it came from by its style or its level of detail.
+- **File names are visible.** A search for file names from the repository root is allowed, and it lists the names of files in the excluded folders, though not their contents. A spec or plan whose file name gives the design away gives it to the blind agents.
+- **The exclusions are by path.** A copy of the document kept elsewhere in the repository, outside a `docs/superpowers` folder, is not excluded. Neither is a code comment that describes the design.
 - **A design already built cannot be hidden.** If the code implements the document, the code shows the blind agents the answer. The skill asks before going on.
-- **The guard holds the three agents, not the session that runs the check.** That session has a shell. The script keeps text out of its hands and decides the outcome, but a session set on defeating the check could.
+- **The guard holds the three agents, not the session that runs the check.** That session has a shell. The script keeps text out of its hands and decides the outcome, but a session set on defeating the check could. It can also send a message to an agent it spawned: the skill forbids that, and the guard refuses every call a resumed agent makes once its file is written, but the message itself cannot be stopped.
 - **Superpowers documents only:** a file in a folder named `specs` or `plans`.
 - **There is one check open per repo at a time.** A check that a crashed session left open is ended with the script's `close` command; the refusal names it.
 - **No automatic trigger yet.** The check runs when you type the command.
