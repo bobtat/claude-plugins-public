@@ -71,3 +71,7 @@ test('the skill waits for an agent launched in the background, and the README sa
   const r = read('README.md');
   assert.match(r, /background/); assert.match(r, /\.superpowers/);
 });
+test('the judge prompt does not say that one approach came before another, and names every task-file line', () => {
+  assert.doesNotMatch(agents[2][1], /came first|\bfirst one\b|\bearlier approach\b/i);
+  assert.ok(agents[2][1].includes('Reference files you may read:'));
+});
