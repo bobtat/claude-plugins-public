@@ -2,7 +2,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 
 export const SPEC = [
   '# Widget — design',
@@ -104,3 +106,14 @@ export function makeRepo(dir) {
     source: put('src/a.js', 'export const a = 1;\n'),
   };
 }
+
+export const script = fileURLToPath(new URL('./cleanroom.mjs', import.meta.url));
+
+/** Runs the command line with its runs folder pointed at `runs`, so tests never share the real one. */
+export const cli = (args, cwd, runs, input) =>
+  spawnSync(process.execPath, [script, ...args], {cwd, input, encoding: 'utf8', env: {...process.env, CLEAN_ROOM_RUNS: runs}});
+
+export const ok = r => {
+  assert.equal(r.status, 0, r.stderr);
+  return r;
+};
