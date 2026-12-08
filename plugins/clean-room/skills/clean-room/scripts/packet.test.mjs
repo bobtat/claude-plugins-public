@@ -59,7 +59,9 @@ test('a text that contains a delimiter line cannot close a section early', () =>
   assert.notEqual(token, 'abc123'); assert.equal(packet.split(`[${token}]`).length - 1, 6);
   assert.throws(() => buildPacket({brief: '', original: 'O', alternatives: [hostile], token: 'abc123'}), /token/);
 });
-test('unblinding replaces whole labels only, whatever their letter case', () => {
-  const key = {'Approach A': 'alternative-1', 'Approach B': 'original'};
-  assert.equal(unblind('APPROACH A wins; approach b is fine. Approach Alpha stays.', key), 'alternative 1 wins; the original is fine. Approach Alpha stays.');
+test('unblinding replaces a label as the packet writes it, and leaves the same words in a sentence alone', () => {
+  const key = {'Approach A': 'original', 'Approach B': 'alternative-1'};
+  assert.equal(unblind('APPROACH B wins; Approach A is fine, and approach B is cheaper. Approach Alpha stays.', key), 'alternative 1 wins; the original is fine, and alternative 1 is cheaper. Approach Alpha stays.');
+  assert.equal(unblind('which makes this approach a better fit, and that approach b-side work', key), 'which makes this approach a better fit, and that approach b-side work');
+  assert.equal(unblind('proposal 2 and PROPOSAL 1; proposal 12 stays', {'Proposal 1': 'original', 'Proposal 2': 'alternative-1'}), 'alternative 1 and the original; proposal 12 stays');
 });
