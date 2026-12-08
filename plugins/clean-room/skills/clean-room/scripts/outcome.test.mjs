@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import os from 'node:os';
 import path from 'node:path';
-import {initRun} from './run.mjs';
+import {initRun, canon} from './run.mjs';
 import {seenExcluded, parseJudgement, decideOutcome, demote, buildRecord, appendNote} from './outcome.mjs';
 import {makeRepo, tmp, alt, judgement, reEscape} from './fixtures.mjs';
 
@@ -132,4 +133,12 @@ test('"none" is read through a list marker, emphasis or code marks, and nothing 
   for (const seen of ['- none', '* None.', '**none**', '`none`', '- **None**', '_none_']) assert.deepEqual(seenExcluded(alt(1, {seen})), [], seen);
   for (const seen of ['None seen.', 'N/A', '- none\n- docs/superpowers/specs/x.md']) assert.ok(seenExcluded(alt(1, {seen})).length > 0, seen);
   assert.deepEqual(parseJudgement(judgement('Approach B', {problems: '- none'}), labels).problems, []);
+});
+test('the record of a repository at the root of a drive names the target in full', () => {
+  const top = canon(path.parse(os.tmpdir()).root);
+  const target = canon(path.join(top, 'docs/superpowers/specs/x.md'));
+  const atTop = {...run, repo: top, target};
+  const r = buildRecord({...verdictArgs, run: atTop, selection: {...selection, brief: [{file: target, ranges: [[3, 5]]}], original: []}});
+  assert.match(r, /\nTarget: docs\/superpowers\/specs\/x\.md\n/);
+  assert.match(r, /brief — docs\/superpowers\/specs\/x\.md: 3-5/);
 });

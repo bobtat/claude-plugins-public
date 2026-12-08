@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  canon, same, isInside, isExcluded, hasExcludedSegment, runsRoot, ownedByUs, kindOf, findDefaultTarget, initRun, loadRun, addSources,
+  canon, same, isInside, below, isExcluded, hasExcludedSegment, runsRoot, ownedByUs, kindOf, findDefaultTarget, initRun, loadRun, addSources,
   listable, openRuns, openRunFor, markRebuild, closeRun, claim, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
 } from './run.mjs';
 import {makeRepo, tmp, reEscape, alt, shortNameOf} from './fixtures.mjs';
@@ -269,4 +269,19 @@ test('a link is never listed, since its target could be an excluded folder', {sk
   fs.symlinkSync(spec, path.join(repo, 'copy.md'));
   const l = listable(initRun({target: spec, cwd: repo, root}));
   assert.ok([...l.folders, ...l.files].every(p => !/shortcut|copy\.md|superpowers/.test(p)), JSON.stringify(l));
+});
+test('a document in no repository is refused, wherever the process itself was started', () => {
+  const {repo, root} = fresh();
+  const loose = path.join(tmp(), 'notes/docs/superpowers/specs/x.md');
+  fs.mkdirSync(path.dirname(loose), {recursive: true}); fs.writeFileSync(loose, '# x\n');
+  assert.throws(() => initRun({target: loose, cwd: repo, root}), /is not inside a git repository or the working directory/);
+});
+test('a repository at the root of a drive keeps the first letter of every path inside it', () => {
+  const top = canon(path.parse(os.tmpdir()).root);
+  const run = {repo: top, excluded: []};
+  assert.equal(below(top, canon(path.join(top, 'docs/x.md'))), 'docs/x.md');
+  assert.equal(below('/r', '/r/docs/x.md'), 'docs/x.md');
+  assert.ok(isExcluded(run, path.join(top, '.superpowers/x.md')));
+  assert.ok(isExcluded(run, path.join(top, 'docs/superpowers/specs/x.md')));
+  assert.ok(!isExcluded(run, path.join(top, 'src/x.md')));
 });
