@@ -154,7 +154,9 @@ export function buildRecord({run, selection, alternatives, judgement, key, outco
     parts.push(`${heading}\n\n${closed(demote(unblind(judgement, key)))}`);
   }
   parts.push(`## Guard denials\n\n${denials.length > 0 ? list(denials.map(d => `- ${d}`)) : 'none\n'}`);
-  if (previous) {
+  if (previous?.missing) {
+    parts.push(`## First run (brief rebuilt)\n\nThe first run's folder could not be read, so its brief, problems and alternatives are not shown.\n`);
+  } else if (previous) {
     const first = [`## First run (brief rebuilt)\n`, `### Brief selection\n\n${list(selectionLines(run, previous.selection))}`];
     if (previous.problems.length > 0) first.push(`### Problems reported\n\n${list(previous.problems)}`);
     for (const a of previous.alternatives) first.push(`### Alternative ${a.n}\n\n${closed(demote(demote(a.text)))}`);
