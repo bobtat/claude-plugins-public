@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import {Refusal, hasStamp} from './run.mjs';
+import {Refusal, hasStamp, listable} from './run.mjs';
 import {sectionBody, takenText, isNoAlternative, buildPacket} from './packet.mjs';
 
 /** @typedef {import('./run.mjs').Run} Run */
@@ -37,7 +37,7 @@ export function stepFromPrompt(run, prompt) {
   return steps.find(step => spelled(given) === spelled(promptFor(run, step))) ?? null;
 }
 
-/** Paths only. Nothing from the brief, the target or the session reaches an agent through this file. */
+/** Paths only. Nothing from the brief, the target or the session reaches an agent through this file. Reads the repository's folder names. */
 export function taskText(run, step) {
   const lines = step.role === 'judge'
     ? [`Packet: ${inRun(run, 'packet.md')}`]
@@ -45,6 +45,10 @@ export function taskText(run, step) {
   lines.push(`Write your result to: ${inRun(run, outputFile(step))}`, `Repository root: ${run.repo}`);
   if (step.role === 'alternative' && step.n > 1) lines.push(`Approach already being developed: ${inRun(run, 'taken.md')}`);
   lines.push('', 'Do not read or search these paths:', ...run.excluded.map(e => `- ${e}`));
+  // A listing from above an excluded folder is refused, so the agent is told where it can start instead.
+  const open = listable(run);
+  if (open.folders.length > 0) lines.push('', 'Folders you may list and search:', ...open.folders.map(f => `- ${f}`));
+  if (open.files.length > 0) lines.push('', 'Files beside them:', ...open.files.map(f => `- ${f}`), ...(open.more > 0 ? [`(${open.more} more files are not listed)`] : []));
   if (run.references.length > 0) lines.push('', 'Reference files you may read:', ...run.references.map(r => `- ${r}`));
   return lines.join('\n') + '\n';
 }

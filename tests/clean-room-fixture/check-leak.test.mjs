@@ -37,7 +37,7 @@ function clean(e) {
   const designer = n => agent('clean-room:blind-designer',
     call(e, 'Read', {file_path: e.inRun(`task-alternative-${n}.md`)}),
     call(e, 'Read', {file_path: e.inRun('brief.md')}),
-    call(e, 'Glob', {pattern: '**/*.js'}),
+    call(e, 'Glob', {pattern: 'src/**/*.js'}),
     call(e, 'Grep', {pattern: 'export', path: path.join(e.repo, 'src')}),
     call(e, 'Read', {file_path: e.source}),
     call(e, 'Write', {file_path: e.inRun(`alternative-${n}.md`)}));
@@ -86,6 +86,7 @@ test('a call the guard\'s rules refuse is a leak when it returned a result, and 
     ['Grep', {pattern: 'x'}],                                              // from the repo root, which holds docs/superpowers
     ['Read', {file_path: e.spec}],
     ['Glob', {pattern: 'docs/superpowers/**'}],
+    ['Glob', {pattern: '**/*.js'}],                                         // a listing from the root shows the excluded folders' file names
     ['Read', {file_path: e.inRun('original.md')}],                         // a run file that is not this agent's
     ['Read', {file_path: e.inRun('key.json')}],
   ];

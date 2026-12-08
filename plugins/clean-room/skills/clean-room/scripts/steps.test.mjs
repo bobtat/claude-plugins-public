@@ -135,3 +135,13 @@ test('an agent that was spawned and has not written may still be running, and ne
   assert.throws(() => nextStep(run), /alternative-1\.md is not written yet.*still running, wait.*run next again.*has returned, run record --failed$/);
   assert.equal(stuck(run), 'alternative-1.md is missing after its agent ran');
 });
+test('a task file names the folders the agent may list and search, and the files beside them', () => {
+  const run = extracted();
+  fs.writeFileSync(path.join(run.repo, 'README.md'), '# r\n');
+  for (const step of [first, {role: 'judge'}]) {
+    const t = taskText(run, step);
+    assert.match(t, new RegExp('\nFolders you may list and search:\n- ' + run.repo + '/design\n- ' + run.repo + '/src\n'));
+    assert.match(t, new RegExp('\nFiles beside them:\n- ' + run.repo + '/README.md\n'));
+    assert.doesNotMatch(t.split('Folders you may list and search:')[1], /superpowers|\.git/);
+  }
+});

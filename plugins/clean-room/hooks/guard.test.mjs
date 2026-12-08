@@ -134,11 +134,21 @@ test('a search that could return spec text is denied with a way forward', () => 
   assert.deepEqual(e.designer('Grep', {pattern: 'x', path: 'src'}), {action: 'pass'});
   assert.deepEqual(e.designer('Grep', {pattern: 'x', path: e.source}), {action: 'pass'});
 });
-test('Glob returns names, so the repo root is allowed and a reach into an excluded folder is not', () => {
+test('a listing that would show names from an excluded folder is refused with a way forward', () => {
   const e = setup(); e.spawned('alternative-1');
-  assert.deepEqual(e.designer('Glob', {pattern: '**/*.js'}), {action: 'pass'});
-  assert.deepEqual(e.designer('Glob', {pattern: 'src/*.js'}), {action: 'pass'});
+  for (const input of [{pattern: '*'}, {pattern: '**/*.js'}, {pattern: '*.md'}, {pattern: '{src,docs}/**'}, {pattern: 'docs/**'}, {pattern: '**', path: path.join(e.repo, 'packages')}, {pattern: 'x/**', path: path.join(e.repo, 'packages')}]) {
+    assert.match(e.designer('Glob', input).reason ?? '', /would show names under .*(docs\/superpowers|\.git).*task file/, JSON.stringify(input));
+  }
+  for (const input of [{pattern: 'src/*.js'}, {pattern: 'src/**/*'}, {pattern: '**/*.js', path: path.join(e.repo, 'src')}, {pattern: '*', path: 'design'}, {pattern: 'src/a.js'}]) {
+    assert.deepEqual(e.designer('Glob', input), {action: 'pass'}, JSON.stringify(input));
+  }
   for (const input of [{pattern: '*', path: e.run.dir}, {pattern: '*.md', path: path.join(e.repo, 'docs/superpowers/specs')}, {pattern: 'docs/superpowers/specs/*'}, {pattern: '../**/*.md'}, {pattern: '.git/**'}, {pattern: '*', path: os.homedir()}, {pattern: canon(e.spec)}]) assert.ok(denied(e.designer('Glob', input)), JSON.stringify(input));
+});
+test('a listing from the folder that holds a single excluded file is refused too', () => {
+  const e = setup(); e.spawned('alternative-1');
+  const over = {...e.run, excluded: [...e.run.excluded, canon(e.elsewhere)]};
+  assert.ok(denied(e.designer('Glob', {pattern: 'design/**'}, over)));
+  assert.deepEqual(e.designer('Glob', {pattern: 'src/**'}, over), {action: 'pass'});
 });
 test('a repo that lives under .claude/worktrees is still readable to its own check', () => {
   const e = setup(path.join(tmp(), '.claude', 'worktrees', 'feature')); e.spawned('alternative-1');

@@ -34,7 +34,7 @@ test('the blind prompts carry the exclusion wording and the judge the verdict fo
   assert.match(agents[2][1], /no material difference/); assert.match(agents[2][1], /- material:/); assert.match(agents[2][1], /combine/);
 });
 test('every prompt names the task file lines the script writes for it', () => {
-  for (const i of [0, 1]) for (const label of ['Brief:', 'Write your result to:', 'Repository root:', 'Approach already being developed:', 'Do not read or search these paths:', 'Reference files you may read:']) assert.ok(agents[i][1].includes(label), `${agents[i][0]}: ${label}`);
+  for (const i of [0, 1]) for (const label of ['Brief:', 'Write your result to:', 'Repository root:', 'Approach already being developed:', 'Do not read or search these paths:', 'Folders you may list and search:', 'Reference files you may read:']) assert.ok(agents[i][1].includes(label), `${agents[i][0]}: ${label}`);
   for (const label of ['Packet:', 'Write your result to:', 'Repository root:', 'Do not read or search these paths:']) assert.ok(agents[2][1].includes(label), `judge: ${label}`);
 });
 
@@ -79,4 +79,16 @@ test('the skill sends the session to a section by its name, never to a bare step
   const s = read('skills/clean-room/SKILL.md');
   assert.doesNotMatch(s, /\bgo to step \d(?!\d)(?!: )/i);
   assert.match(s, /go to Step 4: Record/); assert.match(s, /go to Step 6: Report/);
+});
+test('no prompt says a listing from the repository root is allowed, and each points at the folders the task file names', () => {
+  for (const [name, text] of agents) {
+    assert.doesNotMatch(text, /from the root is allowed/, name);
+    assert.ok(text.includes('Folders you may list and search:'), name);
+    assert.match(text, /listing or a search that starts at the repository root is refused/, name);
+  }
+});
+test('the README no longer says file names are visible, and says where a listing may start', () => {
+  const r = read('README.md');
+  assert.doesNotMatch(r, /File names are visible/);
+  assert.match(r, /listing that starts above an excluded path is refused/);
 });
