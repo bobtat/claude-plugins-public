@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import {Refusal, canon, same, isInside, excludedBy, hasStamp} from '../skills/clean-room/scripts/run.mjs';
+import {Refusal, canon, same, isInside, excludedBy, excludedBelow, hasStamp} from '../skills/clean-room/scripts/run.mjs';
 import {stepFromPrompt, agentFor, stepName, taskFile, outputFile, spawnedStep} from '../skills/clean-room/scripts/steps.mjs';
 
 /** @typedef {import('../skills/clean-room/scripts/run.mjs').Run} Run */
@@ -11,7 +11,7 @@ const PASS = {action: 'pass'};
 const SPAWN_FIELDS = ['prompt', 'subagent_type', 'description', 'run_in_background'];
 
 // The excluded path, or the runs folder, that a walk down from this place would reach.
-const covers = (run, root, from) => run.excluded.find(e => isInside(e, from)) ?? (isInside(root, from) ? root : undefined);
+const covers = (run, root, from) => run.excluded.find(e => isInside(e, from)) ?? (isInside(root, from) ? root : undefined) ?? excludedBelow(from);
 
 /**
  * The rules that depend on the path alone: what no clean-room agent may read

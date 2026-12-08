@@ -150,6 +150,40 @@ export function findDefaultTarget(cwd) {
  * and every .git or .claude directory below the root. The path rules exclude all of these by name
  * anyway; they are listed so that a search starting above one can be refused.
  */
+const namedOut = (name, dir) => {
+  const n = name.toLowerCase();
+  return EXCLUDED_NAMES.includes(n) || (n === 'superpowers' && path.basename(dir).toLowerCase() === 'docs');
+};
+
+// Well inside the guard's own time limit: a hook that runs out of time lets its call through unchecked.
+const BELOW_LIMITS = {dirs: 5000, ms: 2000};
+
+/**
+ * The first folder under this one that is out of bounds by its name, or undefined. Looked for when a
+ * search or a listing is asked for: the list made at init misses a folder made since, and everything
+ * under node_modules. Refuses a folder too large to answer for in time.
+ */
+export function excludedBelow(from, limits = BELOW_LIMITS) {
+  const started = Date.now();
+  const waiting = [from];
+  for (let seen = 0; waiting.length > 0; seen++) {
+    if (seen >= limits.dirs || Date.now() - started > limits.ms) {
+      throw new Refusal(`${from} holds too many folders to check for out-of-bounds ones; start in a folder inside it`);
+    }
+    const dir = waiting.pop();
+    let entries;
+    try { entries = fs.readdirSync(dir, {withFileTypes: true}); } catch { continue; }
+    for (const entry of entries) {
+      // isDirectory() is false for a link, which also keeps the walk out of loops.
+      if (!entry.isDirectory()) continue;
+      const full = slashes(path.join(dir, entry.name));
+      if (namedOut(entry.name, dir)) return full;
+      waiting.push(full);
+    }
+  }
+  return undefined;
+}
+
 export function findExcludedFolders(repo) {
   const found = [];
   const walk = dir => {
@@ -160,8 +194,7 @@ export function findExcludedFolders(repo) {
       if (!entry.isDirectory() || entry.name === 'node_modules') continue;
       const name = entry.name.toLowerCase();
       const full = path.join(dir, entry.name);
-      const excluded = EXCLUDED_NAMES.includes(name) || (name === 'superpowers' && path.basename(dir).toLowerCase() === 'docs');
-      if (!excluded) { walk(full); continue; }
+      if (!namedOut(name, dir)) { walk(full); continue; }
       // The root's own .git and .claude are always listed by the caller.
       if (dir === repo && (name === '.git' || name === '.claude')) continue;
       // A name canon refuses cannot go into a task file; the path rules still exclude it.
@@ -194,7 +227,8 @@ export function listable(run) {
     try { entries = fs.readdirSync(dir, {withFileTypes: true}); } catch { return; }
     for (const entry of entries) {
       // Both are false for a link, whose target could be anywhere.
-      if (!entry.isDirectory() && !entry.isFile()) continue;
+      // init does not look inside node_modules, so nothing says a search of it is safe.
+      if ((!entry.isDirectory() && !entry.isFile()) || entry.name === 'node_modules') continue;
       let full;
       // A name canon refuses would be a line of its own in the task file.
       try { full = canon(path.join(dir, entry.name)); } catch { continue; }

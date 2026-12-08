@@ -249,3 +249,18 @@ test('a listing is judged from the last folder spelled in plain characters, so a
   // Off Windows a backslash escapes the next character and is not a separator.
   if (process.platform !== 'win32') assert.ok(denied(e.designer('Glob', {pattern: 'src\\/../docs/**'})));
 });
+test('a search or a listing is refused above an out-of-bounds folder that init never listed', () => {
+  const e = setup(); e.spawned('alternative-1');
+  // init does not walk node_modules, and a folder can be made after init.
+  const copy = path.join(e.repo, 'node_modules/pkg/docs/superpowers/specs');
+  fs.mkdirSync(copy, {recursive: true}); fs.writeFileSync(path.join(copy, 'copy.md'), 'x');
+  fs.mkdirSync(path.join(e.repo, 'tools/deep/.superpowers'), {recursive: true});
+  fs.mkdirSync(path.join(e.repo, 'tools/ok'), {recursive: true});
+  assert.ok(denied(e.designer('Read', {file_path: path.join(copy, 'copy.md')})));
+  for (const p of ['node_modules', 'node_modules/pkg', 'tools', 'tools/deep']) {
+    assert.match(e.designer('Grep', {pattern: 'x', path: path.join(e.repo, p)}).reason ?? '', /would cover .*superpowers/, p);
+    assert.match(e.designer('Glob', {pattern: '**', path: path.join(e.repo, p)}).reason ?? '', /would show names under .*superpowers/, p);
+  }
+  assert.deepEqual(e.designer('Grep', {pattern: 'x', path: path.join(e.repo, 'tools/ok')}), {action: 'pass'});
+  assert.deepEqual(e.designer('Grep', {pattern: 'x', path: path.join(e.repo, 'src/widgets.js')}), {action: 'pass'});
+});

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   canon, same, isInside, below, isExcluded, hasExcludedSegment, runsRoot, ownedByUs, kindOf, findDefaultTarget, initRun, loadRun, addSources,
-  listable, openRuns, openRunFor, markRebuild, closeRun, claim, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
+  listable, excludedBelow, openRuns, openRunFor, markRebuild, closeRun, claim, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
 } from './run.mjs';
 import {makeRepo, tmp, reEscape, alt, shortNameOf} from './fixtures.mjs';
 
@@ -284,4 +284,20 @@ test('a repository at the root of a drive keeps the first letter of every path i
   assert.ok(isExcluded(run, path.join(top, '.superpowers/x.md')));
   assert.ok(isExcluded(run, path.join(top, 'docs/superpowers/specs/x.md')));
   assert.ok(!isExcluded(run, path.join(top, 'src/x.md')));
+});
+test('a folder too large to check in the time a hook has is refused, not let through', () => {
+  const at = tmp();
+  for (const name of ['a', 'b', 'c', 'd']) fs.mkdirSync(path.join(at, name, 'x'), {recursive: true});
+  assert.equal(excludedBelow(at), undefined);
+  assert.throws(() => excludedBelow(at, {dirs: 3, ms: 2000}), /too many folders/);
+  assert.throws(() => excludedBelow(at, {dirs: 5000, ms: -1}), /too many folders/);
+  fs.mkdirSync(path.join(at, 'd/x/.Claude'));
+  assert.ok(same(excludedBelow(at), path.join(at, 'd/x/.Claude')));
+});
+test('node_modules is never named as a folder to list or search', () => {
+  const {repo, spec, root} = fresh();
+  fs.mkdirSync(path.join(repo, 'node_modules/pkg'), {recursive: true}); fs.writeFileSync(path.join(repo, 'node_modules/pkg/index.js'), '');
+  const open = listable(initRun({target: spec, cwd: repo, root}));
+  assert.ok(!open.folders.some(f => f.includes('node_modules')) && !open.files.some(f => f.includes('node_modules')));
+  assert.ok(open.folders.length > 0);
 });
