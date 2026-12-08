@@ -257,9 +257,16 @@ function close(args) {
     throw new Refusal('this run is being recorded or rebuilt right now; if that command has died, try again in a minute');
   }
   let checkFile = null;
-  if (has(run, 'judgement.md')) {
+  const judged = has(run, 'judgement.md');
+  // A second run carries the first run's judge with it, so closing it early must leave a record as well.
+  if (judged || run.previous !== null) {
     const problems = has(run, 'problems.json') ? JSON.parse(readText(inRun(run, 'problems.json'))) : [];
-    checkFile = writeRecord(run, {outcome: 'abandoned', reason: 'closed by command after the judge had written', problems});
+    let shown = {};
+    try {
+      if (judged) shown = {judgement: readText(inRun(run, 'judgement.md')), key: JSON.parse(readText(inRun(run, 'key.json')))};
+    } catch { /* without a readable key the labels cannot be named, and the record goes without the judgement */ }
+    const reason = judged ? 'closed by command after the judge had written' : "closed by command after the first run's judge had written";
+    checkFile = writeRecord(run, {outcome: 'abandoned', reason, problems, ...shown});
   } else {
     closeRun(run, runsRoot());
   }

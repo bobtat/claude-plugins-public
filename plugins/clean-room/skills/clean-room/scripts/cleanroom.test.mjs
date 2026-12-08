@@ -193,7 +193,7 @@ test('closing a run whose judge had written leaves an abandoned record', () => {
   const dir = e.designRun(); e.judged(dir, 'alternative-1');
   const out = e.json(['close', dir]);
   const text = fs.readFileSync(out.checkFile, 'utf8');
-  assert.match(text, /Outcome: abandoned — closed by command after the judge had written/); assert.doesNotMatch(text, /## Judgement/);
+  assert.match(text, /Outcome: abandoned — closed by command after the judge had written/); assert.match(text, /## Judgement \(not recorded as a verdict\)/);
   assert.equal(e.run(['close', dir]).status, 2);
 });
 test('the note goes through the script and only after the record exists', () => {
@@ -288,4 +288,13 @@ test('selecting again replaces the references, so one that was dropped is no lon
   ok(e.run(['extract', dir, '--brief', e.spec, 'all', '--reference', e.mockup]));
   ok(e.run(['extract', dir, '--brief', e.spec, 'all']));
   assert.deepEqual(loadRun(dir).references, []);
+});
+test('closing the second run of a rebuilt check leaves a record: the first run\'s judgement is not dropped', () => {
+  const e = setup();
+  const first = e.designRun(); e.judged(first, 'alternative-1', material); ok(e.run(['record', first]));
+  const second = e.start(e.spec, '--rebuild', first);
+  const out = e.json(['close', second]);
+  const text = fs.readFileSync(out.checkFile, 'utf8');
+  assert.match(text, /Outcome: abandoned — closed by command after the first run's judge had written/);
+  assert.match(text, /## First run \(brief rebuilt\)[\s\S]*no size limit/);
 });
