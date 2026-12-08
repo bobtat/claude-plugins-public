@@ -298,3 +298,39 @@ test('closing the second run of a rebuilt check leaves a record: the first run\'
   assert.match(text, /Outcome: abandoned — closed by command after the first run's judge had written/);
   assert.match(text, /## First run \(brief rebuilt\)[\s\S]*no size limit/);
 });
+const stale = file => { const old = new Date(Date.now() - 5 * 60 * 1000); fs.writeFileSync(file, ''); fs.utimesSync(file, old, old); };
+test('a record that died holding its claim can be recorded again once the claim is plainly stale', () => {
+  const e = setup();
+  const dir = e.designRun(); e.judged(dir, 'alternative-1');
+  fs.writeFileSync(path.join(dir, 'claimed-record'), '');
+  const r = e.run(['record', dir]); assert.equal(r.status, 2); assert.match(r.stderr, /already being recorded.*try again in a minute/);
+  stale(path.join(dir, 'claimed-record'));
+  assert.equal(e.json(['record', dir]).outcome, 'verdict');
+});
+test('two commands at one stale claim: one record is written, whichever commands they are', async () => {
+  for (const command of ['record', 'close']) {
+    const e = setup();
+    const dir = e.designRun(); e.judged(dir, 'alternative-1');
+    stale(path.join(dir, 'claimed-record'));
+    assert.deepEqual((await e.both([command, dir])).sort(), [0, 2], command);
+    assert.equal(e.checks().length, 1, command);
+  }
+});
+test('a close that fails gives its claim back, so the run can still be recorded or rebuilt', () => {
+  const e = setup();
+  const checks = path.join(e.repo, 'docs/superpowers/checks');
+  const dir = e.designRun(); e.judged(dir, 'alternative-1');
+  fs.writeFileSync(checks, 'in the way');
+  assert.notEqual(e.run(['close', dir]).status, 0);
+  fs.rmSync(checks);
+  assert.equal(e.json(['record', dir]).outcome, 'verdict');
+});
+test('a close that fails on a run waiting for a rebuild leaves it free to be rebuilt', () => {
+  const e = setup();
+  const checks = path.join(e.repo, 'docs/superpowers/checks');
+  const first = e.designRun(); e.judged(first, 'alternative-1', material); ok(e.run(['record', first]));
+  fs.writeFileSync(checks, 'in the way');
+  assert.notEqual(e.run(['close', first]).status, 0);
+  fs.rmSync(checks);
+  e.start(e.spec, '--rebuild', first);
+});

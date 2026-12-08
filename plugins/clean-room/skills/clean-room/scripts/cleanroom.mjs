@@ -6,7 +6,7 @@ import {parseDoc} from './markdown.mjs';
 import {parseRanges, extract, assertDisjoint, outline} from './extract.mjs';
 import {
   Refusal, runsRoot, canon, same, findDefaultTarget, initRun, loadRun, addSources, setReferences,
-  markRebuild, closeRun, claim, claimAge, release, writeCheckFile, stamps, denials,
+  markRebuild, closeRun, claim, takeOver, release, writeCheckFile, stamps, denials,
 } from './run.mjs';
 import {nextStep, stuck, writePacket, readyForJudge, writtenAlternatives} from './steps.mjs';
 import {decideOutcome, buildRecord, appendNote} from './outcome.mjs';
@@ -188,10 +188,15 @@ function writeRecord(run, {outcome, reason, problems = [], judgement = null, key
   return run.checkFile;
 }
 
+// A record takes well under a second, so a claim this old belongs to a command that died.
+const STALE_CLAIM_MS = 60_000;
+
 // Runs `work` as the one command recording this run. A failure gives the claim back, so the
 // command can be run again; without that, a full disk would leave a run nothing could end.
 function recording(run, work) {
-  if (!claim(run, 'record')) throw new Refusal('this run is already being recorded');
+  if (!claim(run, 'record') && !takeOver(run, 'record', STALE_CLAIM_MS)) {
+    throw new Refusal('this run is already being recorded; if that command has died, try again in a minute');
+  }
   try {
     return work();
   } catch (e) {
@@ -199,9 +204,6 @@ function recording(run, work) {
     throw e;
   }
 }
-
-// A record takes well under a second, so a claim this old belongs to a command that died.
-const STALE_CLAIM_MS = 60_000;
 
 function record(args) {
   const run = openRun(args[0]);
@@ -253,9 +255,20 @@ function close(args) {
   if (run.state === 'closed') throw new Refusal(`${run.dir} is already closed`);
   // The same claim record or a rebuild would take, so closing cannot race either of them.
   const what = run.state === 'rebuild' ? 'rebuild' : 'record';
-  if (!claim(run, what) && claimAge(run, what) < STALE_CLAIM_MS) {
+  const fresh = claim(run, what);
+  if (!fresh && !takeOver(run, what, STALE_CLAIM_MS)) {
     throw new Refusal('this run is being recorded or rebuilt right now; if that command has died, try again in a minute');
   }
+  try {
+    return closing(run);
+  } catch (e) {
+    // A rebuild claim that was taken over may be the mark of a rebuild that did start, so that one is kept.
+    if (fresh || what === 'record') release(run, what);
+    throw e;
+  }
+}
+
+function closing(run) {
   let checkFile = null;
   const judged = has(run, 'judgement.md');
   // A second run carries the first run's judge with it, so closing it early must leave a record as well.

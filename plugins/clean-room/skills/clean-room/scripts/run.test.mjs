@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {execFile} from 'node:child_process';
 import {
   canon, same, isInside, below, isExcluded, hasExcludedSegment, runsRoot, ownedByUs, kindOf, findDefaultTarget, initRun, loadRun, addSources,
-  listable, excludedBelow, openRuns, openRunFor, markRebuild, closeRun, claim, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
+  listable, excludedBelow, openRuns, openRunFor, markRebuild, closeRun, claim, takeOver, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
 } from './run.mjs';
 import {makeRepo, tmp, reEscape, alt, shortNameOf} from './fixtures.mjs';
 
@@ -300,4 +301,31 @@ test('node_modules is never named as a folder to list or search', () => {
   const open = listable(initRun({target: spec, cwd: repo, root}));
   assert.ok(!open.folders.some(f => f.includes('node_modules')) && !open.files.some(f => f.includes('node_modules')));
   assert.ok(open.folders.length > 0);
+});
+test('many commands at one dead claim: one takes it over', async () => {
+  const dir = tmp(); const go = path.join(dir, 'go');
+  const claimFile = path.join(dir, 'claimed-record'); fs.writeFileSync(claimFile, '');
+  const old = new Date(Date.now() - 5 * 60 * 1000); fs.utimesSync(claimFile, old, old);
+  const lib = new URL('./run.mjs', import.meta.url).href;
+  const code = `import fs from 'node:fs'; import {claim, takeOver} from ${JSON.stringify(lib)};
+    const [dir, go, n] = process.argv.slice(1); fs.writeFileSync(dir + '/ready-' + n, '');
+    for (const end = Date.now() + 20000; !fs.existsSync(go);) if (Date.now() > end) process.exit(3);
+    let got; try { got = claim({dir}, 'record') || takeOver({dir}, 'record', 60000); } catch { got = false; }
+    process.stdout.write(got ? '1' : '0');`;
+  const takers = Array.from({length: 6}, (_, n) => new Promise(res => execFile(process.execPath, ['--input-type=module', '-e', code, dir, go, String(n)], (err, out) => res(out))));
+  for (const end = Date.now() + 15000; fs.readdirSync(dir).filter(f => f.startsWith('ready-')).length < 6;) {
+    assert.ok(Date.now() < end, 'the six commands did not start');
+    await new Promise(res => setTimeout(res, 20));
+  }
+  fs.writeFileSync(go, '');
+  assert.deepEqual((await Promise.all(takers)).sort(), ['0', '0', '0', '0', '0', '1']);
+  assert.equal(claimAge({dir}, 'record') < 60000, true);
+});
+test('a claim that is still fresh is not taken over', () => {
+  const run = {dir: tmp()};
+  assert.equal(claim(run, 'record'), true);
+  assert.equal(takeOver(run, 'record', 60000), false);
+  const old = new Date(Date.now() - 5 * 60 * 1000); fs.utimesSync(path.join(run.dir, 'claimed-record'), old, old);
+  assert.equal(takeOver(run, 'record', 60000), true);
+  assert.equal(takeOver(run, 'record', 60000), false);
 });
