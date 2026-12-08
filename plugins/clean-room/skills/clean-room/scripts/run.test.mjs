@@ -346,3 +346,18 @@ test('a lock that another init has made and not yet filled is waited for, not ca
   assert.throws(() => initRun({target: a.spec, cwd: a.repo, root: a.root, pause: () => { pauses++; }}), /is left over.*delete/);
   assert.ok(pauses >= 5);
 });
+test('with no path given, the newest spec or plan is found from a subfolder of the repository', () => {
+  const {repo, spec, plan} = fresh();
+  fs.utimesSync(spec, new Date(1e12), new Date(1e12)); fs.utimesSync(plan, new Date(2e12), new Date(2e12));
+  assert.ok(same(findDefaultTarget(path.join(repo, 'src')), plan));
+  // Outside any repository nothing above the working directory is looked at.
+  const loose = tmp(); fs.mkdirSync(path.join(loose, 'docs/superpowers/specs'), {recursive: true}); fs.mkdirSync(path.join(loose, 'sub'));
+  fs.writeFileSync(path.join(loose, 'docs/superpowers/specs/x.md'), '# x\n');
+  assert.equal(findDefaultTarget(path.join(loose, 'sub')), null);
+});
+test('with no path given, a link whose target is gone is passed over', {skip: process.platform === 'win32'}, () => {
+  const {repo, spec} = fresh();
+  fs.symlinkSync(path.join(repo, 'gone.md'), path.join(repo, 'docs/superpowers/specs/old.md'));
+  fs.rmSync(path.join(repo, 'docs/superpowers/plans'), {recursive: true});
+  assert.ok(same(findDefaultTarget(repo), spec));
+});
