@@ -14,7 +14,7 @@ You are the session that wrote or holds the document, which makes you the one pa
 ## Hard rules
 
 1. **Never write, paste or summarise** brief, alternative, packet, judgement or record text yourself. Text moves only through the script.
-2. **Spawn only the agent `next` names, with the prompt it prints, unchanged,** in the foreground. No added sentence, no context, no second agent. The plugin's guard refuses anything else, and a refused spawn is not something to work around.
+2. **Spawn only the agent `next` names, with the prompt it prints, unchanged,** one at a time, and in the foreground where the Agent tool gives the choice. No added sentence, no context, no model or other option, no second agent. The plugin's guard refuses anything else, and a refused spawn is not something to work around.
 3. **Never message or resume** one of this check's agents. If one returns without having written its file, that is a failure to record, not something to repair.
 4. **Never edit the spec, the plan or the check file.** The author's note goes through `note`.
 5. **Never decide the outcome.** `record` does, from the run's files. Do not predict it, soften it or re-run a check because you disagree with it.
@@ -97,9 +97,13 @@ Run `extract` with those `--brief` and `--reference` arguments and no `--origina
 
 1. Run `next <run>`.
 2. If it prints `{"done": true}`, go to step 4.
-3. Otherwise spawn one agent: the Agent tool with `subagent_type` set to the printed `agent`, `prompt` set to the printed `prompt` and nothing else, and not in the background. When it returns, go back to 1. What the agent says in its return line does not matter; `next` looks at the files.
+3. Otherwise spawn one agent: the Agent tool with `subagent_type` set to the printed `agent` and `prompt` set to the printed `prompt` and nothing else. Give a short `description` if the tool requires one. Set no model, isolation or other option, and do not ask for the background.
+4. Wait until that agent has returned. In some sessions the Agent tool launches every agent in the background and answers at once that the agent was launched or is still running; that answer is not the agent's return. Wait for the notice that it has finished, and run no command on this check until then. What the agent says when it returns does not matter; `next` looks at the files.
+5. Go back to 1.
 
-If `next` refuses with a message ending `run record --failed`, run `record <run> --failed` and go to step 6. If the guard refuses a spawn, run `next` again and spawn exactly what it prints; if it is refused again, tell the person the guard's reason and stop.
+If `next` refuses because a file `is not written yet`, the agent you spawned either is still running or returned without writing. If it has not returned, wait for it and run `next` again. Never run `record <run> --failed` for an agent that has not returned: that would close the check as failed under an agent that is still working. If it has returned, run `record <run> --failed` and go to step 6.
+
+If `next` refuses with any other message ending `run record --failed`, run `record <run> --failed` and go to step 6. If the guard refuses a spawn, run `next` again and spawn exactly what it prints; if it is refused again, tell the person the guard's reason and stop.
 
 ## Step 4: Record
 
@@ -134,3 +138,4 @@ Then stop. A change to the spec or plan goes back through superpowers' own appro
 - Blinding of the judge is best effort: an approach can give away where it came from by its style or its level of detail.
 - A design that has already been built cannot be hidden: the code shows it.
 - One check is open per repo at a time.
+- Where the Agent tool always launches agents in the background, the guard cannot require the foreground; waiting for each agent, as step 3 says, is what keeps the sequence.

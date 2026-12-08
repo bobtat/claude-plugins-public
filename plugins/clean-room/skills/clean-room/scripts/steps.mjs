@@ -75,13 +75,18 @@ export function stuck(run) {
   const {k, inSequence, malformed, wantsMore, usable} = position(run);
   if (!inSequence) return 'the alternative files are not numbered in sequence';
   if (malformed) return `${malformed.name} has no ## Approach section`;
-  if (wantsMore) {
-    return hasStamp(run, `alternative-${k + 1}.spawn`) ? `alternative-${k + 1}.md is missing after its agent ran` : null;
-  }
-  if (exists(run, 'judgement.md')) return null;
-  if (hasStamp(run, 'judge.spawn')) return 'judgement.md is missing after its agent ran';
+  const file = awaited(run, {k, wantsMore});
+  if (file !== null) return `${file} is missing after its agent ran`;
+  if (wantsMore || exists(run, 'judgement.md')) return null;
   if (usable.length === 0) return 'no alternative to compare';
   return null;
+}
+
+// The output of an agent that went through the guard and has not written. The files cannot say
+// whether that agent has returned or is still at work.
+function awaited(run, {k, wantsMore}) {
+  if (wantsMore) return hasStamp(run, `alternative-${k + 1}.spawn`) ? `alternative-${k + 1}.md` : null;
+  return !exists(run, 'judgement.md') && hasStamp(run, 'judge.spawn') ? 'judgement.md' : null;
 }
 
 /** The step of this role that was spawned through the guard and has not written yet. */
@@ -124,9 +129,13 @@ export function nextStep(run, {order} = {}) {
   if (!exists(run, 'brief.md')) throw new Refusal('run extract first');
   if (!exists(run, 'original.md')) throw new Refusal(run.kind === 'plan' ? 'run outline first' : 'run extract first');
   const reason = stuck(run);
-  if (reason !== null) throw new Refusal(`${reason}; run record --failed`);
-
   const {written, k, wantsMore} = position(run);
+  if (reason !== null) {
+    const file = reason.endsWith('is missing after its agent ran') ? awaited(run, {k, wantsMore}) : null;
+    // Some sessions launch every agent in the background, so next can be asked while the agent is still writing.
+    if (file !== null) throw new Refusal(`${file} is not written yet. If its agent is still running, wait for it to finish and run next again; if it has returned, run record --failed`);
+    throw new Refusal(`${reason}; run record --failed`);
+  }
   let step;
   if (wantsMore) {
     step = {role: 'alternative', n: k + 1};

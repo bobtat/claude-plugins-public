@@ -65,3 +65,9 @@ test('the README states the limits and does not overclaim', () => {
   for (const part of [/memory index/i, /git status/i, /best effort/i, /one check .* per repo/i, /specs.*plans/]) assert.match(r, part);
   assert.doesNotMatch(r, /tamper-proof|cannot be bypassed|guarantee/i);
 });
+test('the skill waits for an agent launched in the background, and the README says the guard cannot require the foreground', () => {
+  const s = read('skills/clean-room/SKILL.md');
+  assert.match(s, /still running/); assert.match(s, /[Nn]ever run `record <run> --failed` for an agent that has not returned/);
+  const r = read('README.md');
+  assert.match(r, /background/); assert.match(r, /\.superpowers/);
+});
