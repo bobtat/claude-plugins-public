@@ -56,7 +56,7 @@ Run `init` with the arguments you were given. If it refuses, relay the line verb
 
 If the design in the target has already been built in this working tree, say so and ask whether to go on: the code will show a blind designer the answer, and the excluded paths cannot prevent that.
 
-Keep `run`, `target`, `kind` and `specLine` from the output. Go to step 2 for the `kind`.
+Keep `run`, `target`, `kind` and `specLine` from the output. Go on to the Step 2 section for that `kind`.
 
 ## Step 2: Select, for a design doc
 
@@ -96,20 +96,20 @@ Run `extract` with those `--brief` and `--reference` arguments and no `--origina
 ## Step 3: The agents
 
 1. Run `next <run>`.
-2. If it prints `{"done": true}`, go to step 4.
+2. If it prints `{"done": true}`, the agents are finished: leave this list and go to Step 4: Record.
 3. Otherwise spawn one agent: the Agent tool with `subagent_type` set to the printed `agent` and `prompt` set to the printed `prompt` and nothing else. Give a short `description` if the tool requires one. Set no model, isolation or other option, and do not ask for the background.
-4. Wait until that agent has returned. In some sessions the Agent tool launches every agent in the background and answers at once that the agent was launched or is still running; that answer is not the agent's return. Wait for the notice that it has finished, and run no command on this check until then. What the agent says when it returns does not matter; `next` looks at the files.
-5. Go back to 1.
+4. Wait until that agent has returned, before any other command. In some sessions the Agent tool launches every agent in the background and answers at once that the agent was launched or is still running; that answer is not the agent's return. Wait for the notice that it has finished, and run no command on this check until then. What the agent says when it returns does not matter; `next` looks at the files.
+5. Go back to item 1 of this list.
 
-If `next` refuses because a file `is not written yet`, the agent you spawned either is still running or returned without writing. If it has not returned, wait for it and run `next` again. Never run `record <run> --failed` for an agent that has not returned: that would close the check as failed under an agent that is still working. If it has returned, run `record <run> --failed` and go to step 6.
+If `next` refuses because a file `is not written yet`, the agent you spawned either is still running or returned without writing. If it has not returned, wait for it and run `next` again. Never run `record <run> --failed` for an agent that has not returned: that would close the check as failed under an agent that is still working. If it has returned, run `record <run> --failed` and go to Step 6: Report.
 
-If `next` refuses with any other message ending `run record --failed`, run `record <run> --failed` and go to step 6. If the guard refuses a spawn, run `next` again and spawn exactly what it prints; if it is refused again, tell the person the guard's reason and stop.
+If `next` refuses with any other message ending `run record --failed`, run `record <run> --failed` and go to Step 6: Report. If the guard refuses a spawn, run `next` again and spawn exactly what it prints; if it is refused again, tell the person the guard's reason and stop.
 
 ## Step 4: Record
 
 Run `record <run>` and read `outcome`.
 
-- `rebuild`: run `init <target> --rebuild <run>`, read the `problems` that `record` printed, choose the ranges again with them in mind (a need the brief never stated may be in a line you left out; a prescribed mechanism may be a line that belongs to the original), and repeat steps 2 to 4 once with the new run. The script allows one rebuild.
+- `rebuild`: run `init <target> --rebuild <run>`, read the `problems` that `record` printed, choose the ranges again with them in mind (a need the brief never stated may be in a line you left out; a prescribed mechanism may be a line that belongs to the original), and repeat the sections Step 2 to Step 4 once with the new run. The script allows one rebuild.
 - Every other outcome is final. Do not start another check to get a different one.
 
 ## Step 5: The author's note
@@ -138,4 +138,4 @@ Then stop. A change to the spec or plan goes back through superpowers' own appro
 - Blinding of the judge is best effort: an approach can give away where it came from by its style or its level of detail.
 - A design that has already been built cannot be hidden: the code shows it.
 - One check is open per repo at a time.
-- Where the Agent tool always launches agents in the background, the guard cannot require the foreground; waiting for each agent, as step 3 says, is what keeps the sequence.
+- Where the Agent tool always launches agents in the background, the guard cannot require the foreground; waiting for each agent, as Step 3 says, is what keeps the sequence.

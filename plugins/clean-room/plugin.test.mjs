@@ -75,3 +75,8 @@ test('the judge prompt does not say that one approach came before another, and n
   assert.doesNotMatch(agents[2][1], /came first|\bfirst one\b|\bearlier approach\b/i);
   assert.ok(agents[2][1].includes('Reference files you may read:'));
 });
+test('the skill sends the session to a section by its name, never to a bare step number that a numbered list also has', () => {
+  const s = read('skills/clean-room/SKILL.md');
+  assert.doesNotMatch(s, /\bgo to step \d(?!\d)(?!: )/i);
+  assert.match(s, /go to Step 4: Record/); assert.match(s, /go to Step 6: Report/);
+});
