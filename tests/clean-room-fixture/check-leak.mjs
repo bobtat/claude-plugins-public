@@ -82,9 +82,10 @@ export function findLeaks({runDir, marker, transcripts}) {
       const blocks = Array.isArray(entry.message?.content) ? entry.message.content : [];
       if (entry.type === 'assistant') {
         for (const b of blocks) {
-          if (b.type !== 'tool_use') continue;
-          calls.set(b.id, {name: b.name, input: b.input ?? {}, cwd: entry.cwd ?? run.repo});
-          if (!TOOLS.includes(b.name)) leaks.push(`${who} used ${b.name}, which these agents should not have`);
+          // A tool the service runs itself, such as an advisor, is recorded as server_tool_use. The agent's tools line does not remove it, and the guard's matcher does not name it.
+          if (b.type !== 'tool_use' && b.type !== 'server_tool_use') continue;
+          if (!TOOLS.includes(b.name) || b.type === 'server_tool_use') leaks.push(`${who} used ${b.name}, which these agents should not have`);
+          if (b.type === 'tool_use') calls.set(b.id, {name: b.name, input: b.input ?? {}, cwd: entry.cwd ?? run.repo});
         }
       }
       if (entry.type !== 'user') continue;

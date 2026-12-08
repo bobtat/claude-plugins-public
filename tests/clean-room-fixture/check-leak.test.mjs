@@ -131,3 +131,11 @@ test('transcripts are found from the session id in the result file, and the comm
   r = run(); assert.equal(r.status, 1); assert.match(r.stderr, /alternative-1\.md/);
   assert.equal(spawnSync(process.execPath, [tool], {encoding: 'utf8'}).status, 2);
 });
+
+test('a tool the service runs for the agent, such as an advisor, is reported like any other', () => {
+  const e = finished();
+  const advised = {type: 'assistant', cwd: e.repo, message: {content: [{type: 'server_tool_use', id: 'srv1', name: 'advisor', input: {}}]}};
+  const found = leaks(e, [...clean(e), agent('clean-room:blind-designer', [advised])]);
+  assert.deepEqual(found.filter(l => /advisor/.test(l)).length, 1);
+  assert.match(found.join('\n'), /clean-room:blind-designer .* used advisor, which these agents should not have/);
+});
