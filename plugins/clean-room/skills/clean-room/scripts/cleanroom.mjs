@@ -152,6 +152,8 @@ function packet(args) {
   const run = openRun(args[0]);
   if (args[1] !== '--order') throw new UsageError('packet needs --order');
   const order = need(args[2], 'the order').split(',').map(s => s.trim());
+  // In a real check the order is the script's random choice; the session is the one party with a stake in it.
+  if (run.replay === null) throw new Refusal('packet --order is only for a replay of a finished check');
   if (has(run, 'packet.md')) throw new Refusal('the packet is already built');
   if (!readyForJudge(run)) throw new Refusal('the alternatives are not all in; run next');
   writePacket(run, order);
