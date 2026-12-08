@@ -170,12 +170,17 @@ function packet(args) {
 // Everything the record needs from a run that came before this one.
 function firstRun(run) {
   if (run.previous === null) return undefined;
-  const first = loadRun(run.previous);
-  return {
-    selection: readSelection(first),
-    alternatives: writtenAlternatives(first),
-    problems: has(first, 'problems.json') ? JSON.parse(readText(inRun(first, 'problems.json'))) : [],
-  };
+  // The first run sits in the temporary folder, which the system may clear. The second run must still end, or it holds the repository's lock for good.
+  try {
+    const first = loadRun(run.previous);
+    return {
+      selection: readSelection(first),
+      alternatives: writtenAlternatives(first),
+      problems: has(first, 'problems.json') ? JSON.parse(readText(inRun(first, 'problems.json'))) : [],
+    };
+  } catch {
+    return {missing: true};
+  }
 }
 
 function writeRecord(run, {outcome, reason, problems = [], judgement = null, key = null, unplaceable}) {

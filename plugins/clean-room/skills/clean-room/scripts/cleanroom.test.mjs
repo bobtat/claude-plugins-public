@@ -334,3 +334,15 @@ test('a close that fails on a run waiting for a rebuild leaves it free to be reb
   fs.rmSync(checks);
   e.start(e.spec, '--rebuild', first);
 });
+test('the second run of a rebuilt check can still be ended when the first run\'s folder is gone', () => {
+  for (const command of ['record', 'close']) {
+    const e = setup();
+    const first = e.designRun(); e.judged(first, 'alternative-1', material); ok(e.run(['record', first]));
+    const second = e.start(e.spec, '--rebuild', first);
+    e.selectDesign(second); e.judged(second, 'alternative-1');
+    fs.rmSync(first, {recursive: true});
+    const text = fs.readFileSync(e.json([command, second]).checkFile, 'utf8');
+    assert.match(text, /## First run \(brief rebuilt\)\n\nThe first run's folder could not be read, so its brief, problems and alternatives are not shown\./, command);
+    e.start(e.spec);
+  }
+});
