@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import {Refusal, canon, same, isInside, excludedBy, excludedBelow, hasStamp} from '../skills/clean-room/scripts/run.mjs';
+import {Refusal, canon, same, isInside, excludedBy, excludedBelow, hasStamp, stampAge, owner, ownsAStep} from '../skills/clean-room/scripts/run.mjs';
 import {stepFromPrompt, agentFor, stepName, taskFile, outputFile, spawnedStep} from '../skills/clean-room/scripts/steps.mjs';
 
 /** @typedef {import('../skills/clean-room/scripts/run.mjs').Run} Run */
@@ -9,6 +9,8 @@ const deny = reason => ({action: 'deny', reason});
 const PASS = {action: 'pass'};
 // A model, an isolation mode or anything else the session sets would make the agent differ from the one the record describes.
 const SPAWN_FIELDS = ['prompt', 'subagent_type', 'description', 'run_in_background'];
+// Two spawns sent in one message arrive within moments of each other; an agent that started reads its task well inside this.
+const RESPAWN_AFTER_MS = 30_000;
 
 // The excluded path, or the runs folder, that a walk down from this place would reach.
 const covers = (run, root, from) => run.excluded.find(e => isInside(e, from)) ?? (isInside(root, from) ? root : undefined) ?? excludedBelow(from);
@@ -70,8 +72,17 @@ function spawn(input, run, root) {
   if (step === null) return deny('the prompt must be the one line that next printed, unchanged');
   if (args.subagent_type !== agentFor(run, step)) return deny(`this task is for ${agentFor(run, step)}`);
   if (!fs.existsSync(`${run.dir}/${taskFile(step)}`)) return deny(`${taskFile(step)} has not been written; run next`);
-  if (hasStamp(run, `${stepName(step)}.spawn`)) return deny(`${stepName(step)} has already been spawned; run next to see what follows`);
-  return {action: 'pass', stamp: `${stepName(step)}.spawn`};
+  const name = stepName(step);
+  if (!hasStamp(run, `${name}.spawn`)) return {action: 'pass', stamp: `${name}.spawn`};
+  if (hasStamp(run, `${name}.read`)) return deny(`${name} has already been spawned; run next to see what follows`);
+  // The stamp is taken before the Agent call runs. A call that was then declined, interrupted or failed
+  // started no agent, and without a second spawn the check could only be recorded as failed.
+  if (hasStamp(run, `${name}.spawn-2`)) return deny(`${name} has already been spawned twice; run next to see what follows`);
+  const age = stampAge(run, `${name}.spawn`);
+  if (age < RESPAWN_AFTER_MS) {
+    return deny(`${name} was spawned ${Math.floor(age / 1000)} seconds ago and has not read its task; if that call never started its agent, spawn it again in ${Math.ceil((RESPAWN_AFTER_MS - age) / 1000)} seconds`);
+  }
+  return {action: 'pass', stamp: `${name}.spawn-2`};
 }
 
 function agentCall(input, run, root) {
@@ -79,12 +90,20 @@ function agentCall(input, run, root) {
   const role = {'clean-room:blind-designer': 'alternative', 'clean-room:blind-planner': 'alternative', 'clean-room:judge': 'judge'}[input.agent_type];
   const step = role === undefined ? null : spawnedStep(run, role);
   if (step === null) return deny('no task is waiting for this agent');
+  // The session sends the id of the agent each call comes from, and a resumed agent keeps its id.
+  // Where no id is sent, the agent type alone holds a step.
+  const id = typeof input.agent_id === 'string' && input.agent_id !== '' ? input.agent_id : null;
+  if (id !== null) {
+    const holder = owner(run, stepName(step));
+    if (holder !== null && holder !== id) return deny('this task belongs to another agent');
+    if (holder === null && ownsAStep(run, id)) return deny('your own task is finished, and this one belongs to another agent');
+  }
 
   const tool = input.tool_name;
   const args = input.tool_input;
   const mine = name => same(canon(args.file_path, input.cwd), `${run.dir}/${name}`);
   if (tool === 'Read') {
-    if (mine(taskFile(step))) return {action: 'allow', stamp: `${stepName(step)}.read`};
+    if (mine(taskFile(step))) return {action: 'allow', stamp: `${stepName(step)}.read`, ...(id === null ? {} : {own: [stepName(step), id]})};
     const readable = step.role === 'judge' ? ['packet.md'] : ['brief.md', ...(step.n > 1 ? ['taken.md'] : [])];
     if (readable.some(mine)) return {action: 'allow'};
     const why = pathVerdict(run, root, tool, args, input.cwd);
@@ -107,11 +126,13 @@ function agentCall(input, run, root) {
  * Writes the stamp a decision carries. Two hook processes can both decide to let the same spawn
  * through before either writes, so the one that finds the stamp already taken refuses.
  * @param {(run: Run, name: string) => boolean} stamp true for the caller that created it
+ * @param {(run: Run, step: string, id: string) => boolean} own true for the agent that holds the step
  */
-export function settle(result, run, stamp) {
+export function settle(result, run, stamp, own = () => true) {
+  if (result.own && !own(run, ...result.own)) return deny('this task belongs to another agent');
   if (!result.stamp) return result;
   const first = stamp(run, result.stamp);
-  return !first && result.stamp.endsWith('.spawn') ? deny('this agent has already been spawned; run next to see what follows') : result;
+  return !first && /\.spawn(-2)?$/.test(result.stamp) ? deny('this agent has already been spawned; run next to see what follows') : result;
 }
 
 /**

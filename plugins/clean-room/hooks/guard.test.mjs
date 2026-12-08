@@ -6,7 +6,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {decide, pathVerdict, settle} from './decide.mjs';
-import {canon, initRun, markRebuild, stamp, hasStamp, denials} from '../skills/clean-room/scripts/run.mjs';
+import {canon, initRun, markRebuild, stamp, hasStamp, own, denials} from '../skills/clean-room/scripts/run.mjs';
 import {nextStep, promptFor} from '../skills/clean-room/scripts/steps.mjs';
 import {makeRepo, tmp, alt, agentRan, reEscape, shortNameOf} from '../skills/clean-room/scripts/fixtures.mjs';
 
@@ -263,4 +263,54 @@ test('a search or a listing is refused above an out-of-bounds folder that init n
   }
   assert.deepEqual(e.designer('Grep', {pattern: 'x', path: path.join(e.repo, 'tools/ok')}), {action: 'pass'});
   assert.deepEqual(e.designer('Grep', {pattern: 'x', path: path.join(e.repo, 'src/widgets.js')}), {action: 'pass'});
+});
+test('a spawn that never started may be made once more, but not at once and not a third time', () => {
+  const e = setup();
+  const prompt = promptFor(e.run, first);
+  const decideSpawn = () => e.spawn('clean-room:blind-designer', prompt);
+  const old = name => { const t = new Date(Date.now() - 60_000); fs.utimesSync(e.inRun(`stamps/${name}`), t, t); };
+  assert.deepEqual(settle(decideSpawn(), e.run, stamp), {action: 'pass', stamp: 'alternative-1.spawn'});
+  // Two spawns sent in one message arrive together, and the second must not start a second agent.
+  assert.match(decideSpawn().reason, /has not read its task.*spawn it again in \d+ seconds/);
+  old('alternative-1.spawn');
+  const a = decideSpawn(); const b = decideSpawn();
+  assert.deepEqual(a, {action: 'pass', stamp: 'alternative-1.spawn-2'}); assert.deepEqual(b, a);
+  assert.equal(settle(a, e.run, stamp).action, 'pass');
+  assert.match(settle(b, e.run, stamp).reason, /already been spawned/);
+  old('alternative-1.spawn-2');
+  assert.match(decideSpawn().reason, /already been spawned twice/);
+});
+test('an agent that read its task is not spawned again, however long ago', () => {
+  const e = setup();
+  stamp(e.run, 'alternative-1.spawn'); stamp(e.run, 'alternative-1.read');
+  const t = new Date(Date.now() - 600_000); fs.utimesSync(e.inRun('stamps/alternative-1.spawn'), t, t);
+  assert.match(e.spawn('clean-room:blind-designer', promptFor(e.run, first)).reason, /has already been spawned; run next/);
+});
+test('a task belongs to the agent that first read it, so an earlier designer cannot take a later turn', () => {
+  const e = setup(); e.spawned('alternative-1');
+  const as = (agent_id, tool, input) => settle(decide({agent_type: 'clean-room:blind-designer', agent_id, tool_name: tool, tool_input: input, cwd: e.repo}, e.run, e.root), e.run, stamp, own);
+  assert.equal(as('one', 'Read', {file_path: e.inRun('task-alternative-1.md')}).action, 'allow');
+  assert.equal(as('one', 'Read', {file_path: e.inRun('task-alternative-1.md')}).action, 'allow');
+  assert.match(as('stray', 'Read', {file_path: e.inRun('brief.md')}).reason, /belongs to another agent/);
+  assert.match(as('stray', 'Read', {file_path: e.inRun('task-alternative-1.md')}).reason, /belongs to another agent/);
+  assert.equal(as('one', 'Write', {file_path: e.inRun('alternative-1.md'), content: alt(1)}).action, 'allow');
+  fs.writeFileSync(e.inRun('alternative-1.md'), alt(1));
+  nextStep(e.run); e.spawned('alternative-2');
+  const src = path.join(e.repo, 'src');
+  for (const [tool, input] of [['Read', {file_path: e.inRun('task-alternative-2.md')}], ['Read', {file_path: e.inRun('taken.md')}], ['Write', {file_path: e.inRun('alternative-2.md'), content: 'x'}], ['Grep', {pattern: 'x', path: src}]]) {
+    assert.match(as('one', tool, input).reason ?? '', /your own task is finished/, tool);
+  }
+  assert.equal(as('two', 'Read', {file_path: e.inRun('task-alternative-2.md')}).action, 'allow');
+  assert.equal(as('two', 'Write', {file_path: e.inRun('alternative-2.md'), content: alt(2)}).action, 'allow');
+  // A session that sends no agent id is held by the agent type alone.
+  assert.equal(as(undefined, 'Read', {file_path: e.inRun('taken.md')}).action, 'allow');
+  assert.equal(as('', 'Read', {file_path: e.inRun('taken.md')}).action, 'allow');
+});
+test('two agents that read one task together: only the first to be recorded holds it', () => {
+  const e = setup(); e.spawned('alternative-1');
+  const read = agent_id => decide({agent_type: 'clean-room:blind-designer', agent_id, tool_name: 'Read', tool_input: {file_path: e.inRun('task-alternative-1.md')}, cwd: e.repo}, e.run, e.root);
+  const a = read('one'); const b = read('two');
+  assert.equal(a.action, 'allow'); assert.equal(b.action, 'allow');
+  assert.equal(settle(a, e.run, stamp, own).action, 'allow');
+  assert.match(settle(b, e.run, stamp, own).reason, /belongs to another agent/);
 });

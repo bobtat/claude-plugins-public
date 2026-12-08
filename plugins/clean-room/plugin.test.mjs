@@ -127,3 +127,9 @@ test('the README says a search is checked when it is made, and what is refused f
   assert.match(r, /made after the check began, or one under `node_modules`/);
   assert.match(r, /more than 5,000 folders under it is refused/);
 });
+test('the skill and the README say when an agent may be spawned a second time, and how agents are told apart', () => {
+  const s = read('skills/clean-room/SKILL.md'); const r = read('README.md');
+  assert.match(s, /`has not read its task`[^\n]*spawn that agent once more/);
+  assert.match(r, /A second spawn is let through only when the first never read its task/);
+  assert.match(r, /ties a task to the first agent that reads it[^\n]*sends no id is held by agent type alone/);
+});
