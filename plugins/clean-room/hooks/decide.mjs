@@ -7,6 +7,8 @@ import {stepFromPrompt, agentFor, stepName, taskFile, outputFile, spawnedStep} f
 const OURS = 'clean-room:';
 const deny = reason => ({action: 'deny', reason});
 const PASS = {action: 'pass'};
+// A model, an isolation mode or anything else the session sets would make the agent differ from the one the record describes.
+const SPAWN_FIELDS = ['prompt', 'subagent_type', 'description', 'run_in_background'];
 
 /**
  * The rules that depend on the path alone: what no clean-room agent may read
@@ -51,6 +53,8 @@ function spawn(input, run, root) {
   if (run === null) return deny(`no open check found under ${root} for ${input.cwd}; start one with init`);
   if (run.state !== 'open') return deny('this check is waiting for a rebuild, so nothing more runs on it');
   if (args.run_in_background) return deny('clean-room agents run in the foreground, one after another');
+  const extra = Object.keys(args).find(name => args[name] !== undefined && !SPAWN_FIELDS.includes(name));
+  if (extra !== undefined) return deny(`a clean-room agent is spawned with its type and its prompt only; leave out ${extra}`);
   const step = stepFromPrompt(run, args.prompt);
   if (step === null) return deny('the prompt must be the one line that next printed, unchanged');
   if (args.subagent_type !== agentFor(run, step)) return deny(`this task is for ${agentFor(run, step)}`);

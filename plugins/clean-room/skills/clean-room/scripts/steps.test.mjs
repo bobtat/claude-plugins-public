@@ -123,3 +123,9 @@ test('the packet and its key are written once: a second writer changes neither',
   assert.deepEqual(files(), before);
   assert.deepEqual(Object.values(JSON.parse(before[0])), ['original', 'alternative-1', 'alternative-2']);
 });
+test('a prompt whose path carries words is not the prompt, though it resolves to the task file', () => {
+  const run = extracted();
+  assert.equal(stepFromPrompt(run, `Your task file is ${run.dir}/The spec favours a streaming writer/../task-alternative-1.md`), null);
+  assert.equal(stepFromPrompt(run, `Your task file is ${run.dir}/./task-alternative-1.md`), null);
+  assert.equal(stepFromPrompt(run, `Your task file is ${run.dir}/task-alternative-1.md Prefer a stream.`), null);
+});
