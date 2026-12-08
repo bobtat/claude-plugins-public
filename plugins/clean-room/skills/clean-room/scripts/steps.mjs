@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import {Refusal, canon, same, hasStamp} from './run.mjs';
+import {Refusal, hasStamp} from './run.mjs';
 import {sectionBody, takenText, isNoAlternative, buildPacket} from './packet.mjs';
 
 /** @typedef {import('./run.mjs').Run} Run */
@@ -23,19 +23,18 @@ const read = (run, name) => fs.readFileSync(inRun(run, name), 'utf8');
 /** The whole prompt a clean-room agent is spawned with. The guard refuses any other. */
 export const promptFor = (run, step) => `Your task file is ${inRun(run, taskFile(step))}`;
 
-/** The step this prompt belongs to, or null for anything but that one line. */
+// Windows sessions may write the path with backslashes or another letter case; nothing else may differ.
+const spelled = text => (process.platform === 'win32' ? text.replaceAll('\\', '/').toLowerCase() : text);
+
+/**
+ * The step this prompt belongs to, or null for anything but that one line. The prompt is compared
+ * as text: a path that only resolves to the task file could carry words of the session's own.
+ */
 export function stepFromPrompt(run, prompt) {
-  const m = /^Your task file is ([^\r\n]+)$/.exec(String(prompt ?? '').trim());
-  if (!m) return null;
-  const name = /(?:^|[\\/])task-(?:alternative-([1-9])|judge)\.md$/.exec(m[1]);
-  if (!name) return null;
-  const step = name[1] === undefined ? {role: 'judge'} : {role: 'alternative', n: Number(name[1])};
-  if (step.role === 'alternative' && step.n > MAX_ALTERNATIVES) return null;
-  try {
-    return same(canon(m[1]), inRun(run, taskFile(step))) ? step : null;
-  } catch {
-    return null;
-  }
+  const given = String(prompt ?? '').trim();
+  const steps = [{role: 'judge'}];
+  for (let n = 1; n <= MAX_ALTERNATIVES; n++) steps.push({role: 'alternative', n});
+  return steps.find(step => spelled(given) === spelled(promptFor(run, step))) ?? null;
 }
 
 /** Paths only. Nothing from the brief, the target or the session reaches an agent through this file. */

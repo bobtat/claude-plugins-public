@@ -215,3 +215,11 @@ test('superpowers\' working folder is out of bounds for reading and searching', 
   assert.ok(denied(e.designer('Grep', {pattern: 'x', path: path.join(e.repo, '.superpowers')})));
   assert.ok(denied(e.designer('Glob', {pattern: '.superpowers/**'})));
 });
+test('a spawn that sets anything but the prompt is refused, and the field is named', () => {
+  const e = setup();
+  const prompt = promptFor(e.run, first);
+  for (const extra of [{model: 'haiku'}, {isolation: 'worktree'}, {effort: 'low'}, {name: 'helper'}]) {
+    assert.match(e.spawn('clean-room:blind-designer', prompt, extra).reason, new RegExp(Object.keys(extra)[0]));
+  }
+  assert.equal(e.spawn('clean-room:blind-designer', prompt, {description: 'step', run_in_background: false, model: undefined}).action, 'pass');
+});

@@ -63,7 +63,7 @@ Three agents do the work: `blind-designer`, `blind-planner` and `judge`. A `PreT
 
 | Call | Allowed |
 | --- | --- |
-| Spawning one of them | Only with the one-line prompt the script printed, for the task that is next, once, in the foreground |
+| Spawning one of them | Only with the one-line prompt exactly as the script printed it, with no model or other option set, for the task that is next, once, and not in the background |
 | `Read` | Its task file and brief (or packet), and the repository outside the excluded paths |
 | `Grep` | A directory that contains no excluded path |
 | `Glob` | The repository; not a pattern that reaches into an excluded path |
