@@ -74,6 +74,12 @@ export function same(a, b) {
 }
 
 /** A path is inside itself. */
+/** The calendar day where the person is. toISOString gives the day in UTC, which is tomorrow for an evening west of it. */
+export function localDate(date = new Date()) {
+  const two = n => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+}
+
 /** A path under root, measured from it. A root such as C:/ or / already ends in the slash. */
 export const below = (root, p) => p.slice(root.endsWith('/') ? root.length : root.length + 1);
 

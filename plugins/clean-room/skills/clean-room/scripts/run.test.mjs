@@ -6,7 +6,7 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {
   canon, same, isInside, below, isExcluded, hasExcludedSegment, runsRoot, ownedByUs, kindOf, findDefaultTarget, initRun, loadRun, addSources,
-  listable, excludedBelow, openRuns, openRunFor, markRebuild, closeRun, claim, takeOver, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
+  listable, excludedBelow, localDate, openRuns, openRunFor, markRebuild, closeRun, claim, takeOver, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
 } from './run.mjs';
 import {makeRepo, tmp, reEscape, alt, shortNameOf} from './fixtures.mjs';
 
@@ -328,4 +328,8 @@ test('a claim that is still fresh is not taken over', () => {
   const old = new Date(Date.now() - 5 * 60 * 1000); fs.utimesSync(path.join(run.dir, 'claimed-record'), old, old);
   assert.equal(takeOver(run, 'record', 60000), true);
   assert.equal(takeOver(run, 'record', 60000), false);
+});
+test('the date of a check is the day where the person is, not the day in UTC', () => {
+  assert.equal(localDate(new Date(2026, 11, 8, 23, 30)), '2026-12-08');
+  assert.equal(localDate(new Date(2026, 0, 9, 0, 30)), '2026-01-09');
 });
