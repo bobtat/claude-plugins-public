@@ -1,0 +1,115 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {initRun, stamp} from './run.mjs';
+import {stepName, outputFile, taskFile, agentFor, promptFor, stepFromPrompt, taskText, spawnedStep, stuck, nextStep} from './steps.mjs';
+import {makeRepo, tmp, alt, judgement, agentRan} from './fixtures.mjs';
+
+// A run that has been through extract: a brief and an original, nothing else.
+const extracted = (kind = 'design') => {
+  const r = makeRepo(tmp());
+  const run = initRun({target: kind === 'design' ? r.spec : r.plan, cwd: r.repo, root: path.join(tmp(), 'runs')});
+  fs.writeFileSync(path.join(run.dir, 'brief.md'), '- Export widgets as CSV.\n');
+  fs.writeFileSync(path.join(run.dir, 'original.md'), 'A streaming writer in `src/export.js`.\n');
+  return run;
+};
+const first = {role: 'alternative', n: 1};
+
+test('a step names its task file, its output and its stamps', () => {
+  assert.deepEqual([stepName(first), taskFile(first), outputFile(first)], ['alternative-1', 'task-alternative-1.md', 'alternative-1.md']);
+  assert.deepEqual([stepName({role: 'judge'}), taskFile({role: 'judge'}), outputFile({role: 'judge'})], ['judge', 'task-judge.md', 'judgement.md']);
+});
+test('the prompt is one line naming the task file, and only that line is recognised', () => {
+  const run = extracted();
+  assert.equal(promptFor(run, first), `Your task file is ${run.dir}/task-alternative-1.md`);
+  assert.deepEqual(stepFromPrompt(run, promptFor(run, first) + '\n'), first);
+  assert.deepEqual(stepFromPrompt(run, promptFor(run, {role: 'judge'})), {role: 'judge'});
+  assert.equal(stepFromPrompt(run, promptFor(run, first) + '\nThe spec favours a stream.'), null);
+  assert.equal(stepFromPrompt(run, promptFor(run, first) + ' and prefer a stream'), null);
+  assert.equal(stepFromPrompt(run, 'Design a CSV export.'), null);
+  assert.equal(stepFromPrompt(run, 'Your task file is ' + path.join(os.homedir(), 'task-alternative-1.md')), null);
+  assert.equal(stepFromPrompt(run, `Your task file is ${run.dir}/task-alternative-9.md`), null);
+  assert.equal(stepFromPrompt(run, undefined), null);
+  if (process.platform === 'win32') assert.deepEqual(stepFromPrompt(run, promptFor(run, first).replaceAll('/', '\\')), first);
+});
+test('the agent follows the kind', () => {
+  const run = extracted(); const planRun = extracted('plan');
+  assert.equal(agentFor(run, {role: 'alternative', n: 2}), 'clean-room:blind-designer');
+  assert.equal(agentFor(planRun, first), 'clean-room:blind-planner');
+  assert.equal(agentFor(run, {role: 'judge'}), 'clean-room:judge');
+});
+test('a task file holds paths and nothing from the brief or the target', () => {
+  const run = extracted();
+  const t = taskText(run, {role: 'alternative', n: 2});
+  for (const part of [`Brief: ${run.dir}/brief.md`, `Write your result to: ${run.dir}/alternative-2.md`, `Repository root: ${run.repo}`, `Approach already being developed: ${run.dir}/taken.md`, run.excluded[0]]) assert.ok(t.includes(part), part);
+  assert.doesNotMatch(t, /Export widgets|streaming writer/);
+  assert.doesNotMatch(taskText(run, first), /already being developed/);
+  assert.doesNotMatch(taskText(run, first), /Reference files/);
+  assert.match(taskText({...run, references: ['/r/mockup.png']}, first), /Reference files you may read:\n- \/r\/mockup\.png/);
+  assert.match(taskText(run, {role: 'judge'}), /Packet: .*packet\.md[\s\S]*Write your result to: .*judgement\.md/);
+});
+test('a design run steps through two alternatives, the judge, and done', () => {
+  const run = extracted();
+  assert.deepEqual(nextStep(run), {agent: 'clean-room:blind-designer', prompt: promptFor(run, first)});
+  assert.deepEqual(nextStep(run), nextStep(run));                                  // asking twice changes nothing
+  assert.equal(fs.readFileSync(path.join(run.dir, 'task-alternative-1.md'), 'utf8'), taskText(run, first));
+  agentRan(run.dir, 'alternative-1', alt(1));
+  assert.match(nextStep(run).prompt, /task-alternative-2\.md$/);
+  assert.equal(fs.readFileSync(path.join(run.dir, 'taken.md'), 'utf8'), '## Approach already being developed (1)\n\nUse a queue 1.\n');
+  agentRan(run.dir, 'alternative-2', alt(2));
+  assert.deepEqual(nextStep(run), {agent: 'clean-room:judge', prompt: promptFor(run, {role: 'judge'})});
+  assert.equal(Object.keys(JSON.parse(fs.readFileSync(path.join(run.dir, 'key.json'), 'utf8'))).length, 3);
+  assert.match(fs.readFileSync(path.join(run.dir, 'packet.md'), 'utf8'), /BRIEF =====\n- Export widgets as CSV\.[\s\S]*streaming writer/);
+  agentRan(run.dir, 'judge', judgement('no material difference'));
+  assert.deepEqual(nextStep(run), {done: true});
+});
+test('an agent that ran and wrote nothing stops the sequence', () => {
+  const run = extracted();
+  assert.equal(stuck(run), null);
+  nextStep(run); stamp(run, 'alternative-1.spawn');
+  assert.equal(stuck(run), 'alternative-1.md is missing after its agent ran');
+  assert.throws(() => nextStep(run), /alternative-1\.md is missing after its agent ran; run record --failed/);
+  assert.deepEqual(spawnedStep(run, 'alternative'), first); assert.equal(spawnedStep(run, 'judge'), null);
+});
+test('a judge that ran and wrote nothing stops the sequence too', () => {
+  const run = extracted('plan');
+  nextStep(run); agentRan(run.dir, 'alternative-1', alt(1)); nextStep(run); stamp(run, 'judge.spawn');
+  assert.equal(spawnedStep(run, 'alternative'), null); assert.deepEqual(spawnedStep(run, 'judge'), {role: 'judge'});
+  assert.throws(() => nextStep(run), /judgement\.md is missing after its agent ran; run record --failed/);
+});
+test('a second alternative that found no different approach is left out of the packet', () => {
+  const run = extracted();
+  nextStep(run); agentRan(run.dir, 'alternative-1', alt(1)); nextStep(run);
+  agentRan(run.dir, 'alternative-2', '## Approach\nNo structurally different approach found.\n\n## Excluded paths seen\nnone\n');
+  assert.equal(nextStep(run).agent, 'clean-room:judge');
+  assert.deepEqual(Object.values(JSON.parse(fs.readFileSync(path.join(run.dir, 'key.json'), 'utf8'))).sort(), ['alternative-1', 'original']);
+});
+test('a first alternative with no Approach section is named, not passed on', () => {
+  const run = extracted();
+  nextStep(run); agentRan(run.dir, 'alternative-1', '## Components\n- q\n');
+  assert.throws(() => nextStep(run), /alternative-1\.md has no ## Approach section; run record --failed/);
+});
+test('with nothing to compare the sequence stops', () => {
+  const run = extracted('plan');
+  nextStep(run); agentRan(run.dir, 'alternative-1', '## Approach\nNo structurally different approach found.\n');
+  assert.equal(stuck(run), 'no alternative to compare');
+  assert.throws(() => nextStep(run), /no alternative to compare; run record --failed/);
+});
+test('a forced order is used when the packet is first built, and a built packet is kept', () => {
+  const planRun = extracted('plan');
+  nextStep(planRun); agentRan(planRun.dir, 'alternative-1', alt(1));
+  nextStep(planRun, {order: ['alternative-1', 'original']});
+  const key = fs.readFileSync(path.join(planRun.dir, 'key.json'), 'utf8');
+  assert.deepEqual(Object.values(JSON.parse(key)), ['alternative-1', 'original']);
+  nextStep(planRun); assert.equal(fs.readFileSync(path.join(planRun.dir, 'key.json'), 'utf8'), key);
+});
+test('next refuses before the brief and the original exist, and stuck reads nothing into that', () => {
+  const r = makeRepo(tmp());
+  const run = initRun({target: r.plan, cwd: r.repo, root: path.join(tmp(), 'runs')});
+  assert.throws(() => nextStep(run), /run extract first/); assert.equal(stuck(run), null);
+  fs.writeFileSync(path.join(run.dir, 'brief.md'), 'B\n');
+  assert.throws(() => nextStep(run), /run outline first/);
+  assert.deepEqual(fs.readdirSync(run.dir).sort(), ['brief.md', 'run.json']);
+});

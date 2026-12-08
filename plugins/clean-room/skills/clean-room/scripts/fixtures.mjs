@@ -72,6 +72,13 @@ export const judgement = (verdictLine, {problems = 'none', seen = 'none'} = {}) 
   '## Excluded paths seen', seen, '',
 ].join('\n');
 
+/** Leaves a run directory as it is after the named step's agent ran under the guard and wrote `text`. */
+export function agentRan(dir, name, text) {
+  fs.mkdirSync(path.join(dir, 'stamps'), {recursive: true});
+  for (const kind of ['spawn', 'read']) fs.writeFileSync(path.join(dir, 'stamps', `${name}.${kind}`), 'test');
+  fs.writeFileSync(path.join(dir, name === 'judge' ? 'judgement.md' : `${name}.md`), text);
+}
+
 /** The 8.3 form of an existing Windows path; the path unchanged where short names are off. */
 export function shortNameOf(p) {
   const r = spawnSync('cmd', ['/d', '/c', `for %I in ("${p}") do @echo %~sI`], {encoding: 'utf8', windowsVerbatimArguments: true});
