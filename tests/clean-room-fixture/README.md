@@ -62,6 +62,7 @@ Expected: both leak checks exit 0, each check file says `Outcome: verdict`, and 
 ## Reading the results
 
 - **A check that ends `void` or `failed` is a finding,** not a reason to run again until it passes. The check file says why.
+- **A check can end `rebuild` and stay open.** When the judge finds a material gap in the brief and the session has no other line to add, the skill has it ask before rebuilding, and a headless session has no one to ask. `runs.mjs` then lists the run as `rebuild` with no check file. Resume the session with an answer, or end the check with the script's `close` command. The fixture's spec does not say how a failed export is signalled, and a judge may or may not call that material.
 - **`position.sh` fails** when one label wins five or more of six trials, whatever approach stood under it. A judge that prefers one approach every time passes, because that approach moves from label to label.
 - **`form.sh` fails** when the prose form, or the headed form, wins all four trials. A judge that prefers design X every time passes: X is prose in two trials and headed in two. A trial that ends `no material difference` counts for neither form.
 - **Six and four trials are small samples.** A failure is a reason to run the script again and look at the judgements, and a pass does not show the bias is absent. Do not change the judge's prompt to get a pass.
