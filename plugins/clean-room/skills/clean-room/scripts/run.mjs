@@ -435,6 +435,31 @@ export function claim(run, what) {
   }
 }
 
+/**
+ * Takes a claim over from a command that died holding it. True for one caller, however many ask at once.
+ * @param {number} staleMs the age past which a claim belongs to a command that is no longer running
+ */
+export function takeOver(run, what, staleMs) {
+  if (claimAge(run, what) < staleMs) return false;
+  const file = path.join(run.dir, `claimed-${what}`);
+  const taking = `${file}.taking-over`;
+  // Removing the dead claim and making a new one are two steps. Without this, a second command could
+  // remove the first one's new claim as if it were the dead one, and both would go on.
+  try {
+    fs.writeFileSync(taking, new Date().toISOString(), {flag: 'wx'});
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    throw new Refusal(`another command is taking this run over right now; if none is running, delete ${slashes(taking)}`);
+  }
+  try {
+    if (claimAge(run, what) < staleMs) return false;
+    fs.rmSync(file, {force: true});
+    return claim(run, what);
+  } finally {
+    fs.rmSync(taking, {force: true});
+  }
+}
+
 /** Gives a claim back, so the command that failed while holding it can be run again. */
 export function release(run, what) {
   fs.rmSync(path.join(run.dir, `claimed-${what}`), {force: true});
