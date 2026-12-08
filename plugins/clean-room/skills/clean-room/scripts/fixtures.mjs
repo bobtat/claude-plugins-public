@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 
 export const SPEC = [
   '# Widget — design',
@@ -70,6 +71,12 @@ export const judgement = (verdictLine, {problems = 'none', seen = 'none'} = {}) 
   '## Verdict', verdictLine, 'It serves the export goal with fewer parts.', '',
   '## Excluded paths seen', seen, '',
 ].join('\n');
+
+/** The 8.3 form of an existing Windows path; the path unchanged where short names are off. */
+export function shortNameOf(p) {
+  const r = spawnSync('cmd', ['/d', '/c', `for %I in ("${p}") do @echo %~sI`], {encoding: 'utf8', windowsVerbatimArguments: true});
+  return r.stdout.trim() || p;
+}
 
 export function makeRepo(dir) {
   const put = (rel, text = '') => {

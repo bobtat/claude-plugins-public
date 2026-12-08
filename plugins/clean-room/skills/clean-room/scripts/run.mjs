@@ -1,0 +1,353 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+/**
+ * @typedef {{version: 1, dir: string, created: string, repo: string, target: string,
+ *   kind: 'design'|'plan', alternatives: number, excluded: string[], references: string[],
+ *   checksDir: string, state: 'open'|'rebuild'|'closed', previous: string|null,
+ *   replay: string|null, checkFile: string|null}} Run
+ * Every path is absolute with forward slashes and keeps its letter case.
+ */
+
+/** A refusal the command line prints and exits 2 on. */
+export class Refusal extends Error {}
+
+const CASE_INSENSITIVE = process.platform === 'win32' || process.platform === 'darwin';
+const key = p => (CASE_INSENSITIVE ? p.toLowerCase() : p);
+const slashes = p => p.replaceAll('\\', '/');
+const parent = p => path.posix.dirname(p);
+const base = p => path.posix.basename(p);
+
+export function runsRoot(env = process.env) {
+  return canon(env.CLEAN_ROOM_RUNS || path.join(os.tmpdir(), 'clean-room'));
+}
+
+/**
+ * Absolute, forward slashes, letter case kept. The deepest existing ancestor is
+ * resolved by the operating system, which expands Windows short names; the
+ * JavaScript resolver does not.
+ */
+export function canon(p, relativeTo) {
+  const given = String(p);
+  // A network-style path to a local file never resolves to its drive-letter form,
+  // so it could not be compared with an excluded path.
+  if (/^[\\/]{2}/.test(given)) throw new Refusal(`network or device path: ${given}`);
+  let existing = path.resolve(relativeTo ?? process.cwd(), given);
+  const rest = [];
+  for (;;) {
+    try {
+      existing = fs.realpathSync.native(existing);
+      break;
+    } catch {
+      const up = path.dirname(existing);
+      if (up === existing) break;
+      rest.unshift(path.basename(existing));
+      existing = up;
+    }
+  }
+  return slashes(path.join(existing, ...rest));
+}
+
+export function same(a, b) {
+  return key(canon(a)) === key(canon(b));
+}
+
+/** A path is inside itself. */
+export function isInside(child, parentDir) {
+  const c = key(canon(child));
+  const p = key(canon(parentDir));
+  return c === p || c.startsWith(p.endsWith('/') ? p : p + '/');
+}
+
+/** A `.git` or `.claude` segment, or the segments `docs`, `superpowers` in a row. */
+export function hasExcludedSegment(relative) {
+  const parts = slashes(relative).toLowerCase().split('/');
+  return parts.some((part, i) => part === '.git' || part === '.claude' || (part === 'docs' && parts[i + 1] === 'superpowers'));
+}
+
+/** Why a clean-room agent may not read this path, or null when it may. */
+export function excludedBy(run, p) {
+  const c = canon(p);
+  if (!isInside(c, run.repo)) return `outside the repository ${run.repo}`;
+  const entry = run.excluded.find(e => isInside(c, e));
+  if (entry) return entry;
+  const relative = c.slice(canon(run.repo).length + 1);
+  // Measured from the repo, so a repo that itself lives under .claude/worktrees stays readable.
+  if (hasExcludedSegment(relative)) return 'a .git, .claude or docs/superpowers folder';
+  return null;
+}
+
+export function isExcluded(run, p) {
+  return excludedBy(run, p) !== null;
+}
+
+export function findRepo(target, cwd) {
+  const t = canon(target);
+  let repo = null;
+  for (let dir = parent(t); ; dir = parent(dir)) {
+    if (fs.existsSync(path.join(dir, '.git'))) { repo = dir; break; }
+    if (parent(dir) === dir) break;
+  }
+  if (repo === null && isInside(t, cwd)) repo = canon(cwd);
+  if (repo === null) throw new Refusal(`${t} is not inside a git repository or the working directory`);
+  // The guard finds the open check from the working directory of each call it judges.
+  if (!isInside(cwd, repo)) throw new Refusal(`run the check from a session inside ${repo}`);
+  return repo;
+}
+
+export function kindOf(target) {
+  const folder = base(parent(slashes(String(target)))).toLowerCase();
+  if (folder === 'specs') return 'design';
+  if (folder === 'plans') return 'plan';
+  throw new Refusal(`${target} is not in a folder named specs or plans`);
+}
+
+export function findDefaultTarget(cwd) {
+  let newest = null;
+  for (const folder of ['specs', 'plans']) {
+    const dir = path.join(cwd, 'docs', 'superpowers', folder);
+    let names;
+    try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const name of names) {
+      if (!name.toLowerCase().endsWith('.md')) continue;
+      const file = path.join(dir, name);
+      const stat = fs.statSync(file);
+      if (stat.isFile() && (newest === null || stat.mtimeMs > newest.mtimeMs)) newest = {file, mtimeMs: stat.mtimeMs};
+    }
+  }
+  return newest === null ? null : canon(newest.file);
+}
+
+/** Every directory under the repo whose path ends docs/superpowers. */
+export function findSuperpowersFolders(repo) {
+  const found = [];
+  const walk = dir => {
+    let entries;
+    try { entries = fs.readdirSync(dir, {withFileTypes: true}); } catch { return; }
+    for (const entry of entries) {
+      // isDirectory() is false for a link, which also keeps the walk out of loops.
+      if (!entry.isDirectory() || ['.git', '.claude', 'node_modules'].includes(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.name.toLowerCase() === 'superpowers' && path.basename(dir).toLowerCase() === 'docs') found.push(canon(full));
+      else walk(full);
+    }
+  };
+  walk(repo);
+  return found.sort();
+}
+
+const lockFile = (root, repo) =>
+  path.join(root, 'open', crypto.createHash('sha256').update(key(canon(repo))).digest('hex').slice(0, 16) + '.json');
+
+function readLock(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')).run; } catch { return null; }
+}
+
+const alternativeFiles = dir =>
+  fs.readdirSync(dir).filter(n => /^alternative-\d+\.md$/.test(n)).sort((a, b) => parseInt(a.slice(12), 10) - parseInt(b.slice(12), 10));
+
+/** @returns {Run} */
+export function initRun({target, cwd, alternatives, root = runsRoot(), now = new Date(), rebuild, replay}) {
+  const t = canon(target, cwd);
+  if (!fs.existsSync(t) || !fs.statSync(t).isFile()) throw new Refusal(`${t} does not exist`);
+  const kind = kindOf(t);
+  const repo = findRepo(t, canon(cwd));
+  if (alternatives !== undefined && (!Number.isInteger(alternatives) || alternatives < 1 || alternatives > 4)) {
+    throw new Refusal('--alternatives takes a whole number from 1 to 4');
+  }
+  const superpowers = parent(parent(t));
+  const stampName = now.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+  const dir = slashes(path.join(canon(root), `${stampName}-${crypto.randomBytes(3).toString('hex')}`));
+
+  /** @type {Run} */
+  const run = {
+    version: 1, dir, created: now.toISOString(), repo, target: t, kind,
+    alternatives: alternatives ?? (kind === 'design' ? 2 : 1),
+    excluded: [...new Set([superpowers, ...findSuperpowersFolders(repo), canon(path.join(repo, '.git')), canon(path.join(repo, '.claude'))])],
+    references: [], checksDir: superpowers + '/checks', state: 'open', previous: null, replay: null, checkFile: null,
+  };
+
+  let first = null;
+  if (rebuild !== undefined) {
+    first = loadRun(rebuild);
+    if (!same(first.target, t)) throw new Refusal(`${first.dir} checked a different file`);
+    if (first.previous !== null) throw new Refusal(`${first.dir} was already rebuilt once; the outcome is brief-insufficient`);
+    if (first.state !== 'rebuild') throw new Refusal(`${first.dir} is not marked for rebuild`);
+    if (!claim(first, 'rebuild')) throw new Refusal(`${first.dir} is already being rebuilt`);
+    run.previous = first.dir;
+  }
+  let source = null;
+  if (replay !== undefined) {
+    source = loadRun(replay);
+    if (!same(source.target, t)) throw new Refusal(`${source.dir} checked a different file`);
+    if (source.state !== 'closed') throw new Refusal(`${source.dir} is not closed`);
+    const copied = alternativeFiles(source.dir).slice(0, alternatives ?? Infinity);
+    Object.assign(run, {replay: source.dir, checksDir: dir, alternatives: Math.max(copied.length, 1), excluded: source.excluded, references: source.references});
+  }
+
+  // The run is written before the lock is taken, so a lock never points at a run that cannot be read.
+  fs.mkdirSync(dir, {recursive: true});
+  saveRun(run);
+  const lock = lockFile(root, repo);
+  fs.mkdirSync(path.dirname(lock), {recursive: true});
+  const content = JSON.stringify({run: dir});
+  if (first !== null) {
+    const temp = `${lock}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, content);
+    fs.renameSync(temp, lock);
+    first.state = 'closed';
+    saveRun(first);
+  } else {
+    try {
+      fs.writeFileSync(lock, content, {flag: 'wx'});
+    } catch (e) {
+      fs.rmSync(dir, {recursive: true, force: true});
+      if (e.code !== 'EEXIST') throw e;
+      const open = readLock(lock);
+      let started = '';
+      try { started = `, started ${loadRun(open).created}`; } catch { /* the message still names the run */ }
+      throw new Refusal(open
+        ? `a check is already open for this repo (run ${open}${started}); finish it, or end it with: close ${open}`
+        : `the lock ${slashes(lock)} cannot be read; delete it to close the check it was holding`);
+    }
+  }
+  if (source !== null) {
+    for (const name of ['brief.md', 'original.md', 'selection.json', ...alternativeFiles(source.dir).slice(0, alternatives ?? Infinity)]) {
+      const from = path.join(source.dir, name);
+      if (fs.existsSync(from)) fs.copyFileSync(from, path.join(dir, name));
+    }
+  }
+  return run;
+}
+
+/** @returns {Run} */
+export function loadRun(dir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8'));
+  } catch {
+    throw new Refusal(`no run found at ${dir}`);
+  }
+}
+
+export function saveRun(run) {
+  const file = path.join(run.dir, 'run.json');
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(run, null, 2));
+  fs.renameSync(temp, file);
+}
+
+/** A brief source hides its superpowers folder, or itself when it is kept somewhere else. */
+export function addSources(run, files) {
+  for (const file of files) {
+    const c = canon(file);
+    if (!fs.existsSync(c)) throw new Refusal(`${c} does not exist`);
+    const folder = base(parent(c)).toLowerCase();
+    const entry = folder === 'specs' || folder === 'plans' ? parent(parent(c)) : c;
+    if (!run.excluded.some(e => same(e, entry))) run.excluded.push(entry);
+  }
+  saveRun(run);
+}
+
+export function addReferences(run, files) {
+  for (const file of files) {
+    const c = canon(file);
+    if (!fs.existsSync(c)) throw new Refusal(`${c} does not exist`);
+    if (!run.references.some(r => same(r, c))) run.references.push(c);
+  }
+  saveRun(run);
+}
+
+/** @returns {Run[]} */
+export function openRuns(root) {
+  let names;
+  try { names = fs.readdirSync(path.join(root, 'open')); } catch { return []; }
+  const runs = [];
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const run = loadRun(readLock(path.join(root, 'open', name)));
+      if (run.state !== 'closed') runs.push(run);
+    } catch { /* a lock that cannot be followed holds nothing open */ }
+  }
+  return runs;
+}
+
+/** The open run whose repo contains cwd; the deepest repo when a worktree sits inside another. */
+export function openRunFor(cwd, root) {
+  const matches = openRuns(root).filter(run => isInside(cwd, run.repo));
+  matches.sort((a, b) => b.repo.length - a.repo.length);
+  return matches[0] ?? null;
+}
+
+export function markRebuild(run) {
+  run.state = 'rebuild';
+  saveRun(run);
+}
+
+export function closeRun(run, root) {
+  run.state = 'closed';
+  saveRun(run);
+  const lock = lockFile(root, run.repo);
+  const held = readLock(lock);
+  if (held !== null && same(held, run.dir)) fs.rmSync(lock, {force: true});
+}
+
+/** True for the first caller only, so two commands at once cannot both write. */
+export function claim(run, what) {
+  try {
+    fs.writeFileSync(path.join(run.dir, `claimed-${what}`), new Date().toISOString(), {flag: 'wx'});
+    return true;
+  } catch (e) {
+    if (e.code === 'EEXIST') return false;
+    throw e;
+  }
+}
+
+/** Creates the check file under a name nothing else has; never overwrites. */
+export function writeCheckFile(run, text) {
+  fs.mkdirSync(run.checksDir, {recursive: true});
+  const stem = path.join(run.checksDir, base(run.target).replace(/\.md$/i, ''));
+  for (let n = 1; ; n++) {
+    const file = `${stem}-check${n === 1 ? '' : '-' + n}.md`;
+    try {
+      fs.writeFileSync(file, text, {flag: 'wx'});
+      return slashes(file);
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+  }
+}
+
+const stampsDir = run => path.join(run.dir, 'stamps');
+
+export function stamp(run, name) {
+  fs.mkdirSync(stampsDir(run), {recursive: true});
+  try {
+    fs.writeFileSync(path.join(stampsDir(run), name), new Date().toISOString(), {flag: 'wx'});
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+  }
+}
+
+export function hasStamp(run, name) {
+  return fs.existsSync(path.join(stampsDir(run), name));
+}
+
+export function stamps(run) {
+  try { return fs.readdirSync(stampsDir(run)).filter(n => n !== 'denied.log'); } catch { return []; }
+}
+
+export function logDenial(run, line) {
+  fs.mkdirSync(stampsDir(run), {recursive: true});
+  fs.appendFileSync(path.join(stampsDir(run), 'denied.log'), line.replace(/[\r\n]+/g, ' ') + '\n');
+}
+
+export function denials(run) {
+  try {
+    return fs.readFileSync(path.join(stampsDir(run), 'denied.log'), 'utf8').split('\n').filter(Boolean);
+  } catch {
+    return [];
+  }
+}

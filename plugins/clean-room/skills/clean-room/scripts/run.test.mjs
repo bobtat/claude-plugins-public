@@ -1,0 +1,161 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  canon, same, isInside, isExcluded, kindOf, findDefaultTarget, initRun, loadRun, addSources,
+  openRuns, openRunFor, markRebuild, closeRun, claim, writeCheckFile, stamp, hasStamp, logDenial, denials,
+} from './run.mjs';
+import {makeRepo, tmp, reEscape, alt, shortNameOf} from './fixtures.mjs';
+
+// One repo holds one open check, so every test builds its own repo and its own runs root.
+const fresh = () => ({...makeRepo(tmp()), root: path.join(tmp(), 'runs')});
+const sp = repo => canon(path.join(repo, 'docs/superpowers'));
+
+test('kind comes from the folder name, and other folders are refused', () => {
+  assert.equal(kindOf('/r/docs/superpowers/plans/x.md'), 'plan');
+  assert.equal(kindOf('/r/docs/superpowers/specs/x.md'), 'design');
+  assert.throws(() => kindOf('/r/notes/x.md'), /specs.*plans/);
+});
+test('the default target is the newest spec or plan, or null', () => {
+  const {repo, spec, plan} = fresh();
+  assert.equal(findDefaultTarget(tmp()), null);
+  fs.utimesSync(spec, new Date(1e12), new Date(1e12)); fs.utimesSync(plan, new Date(2e12), new Date(2e12));
+  assert.ok(same(findDefaultTarget(repo), plan));
+});
+test('init excludes the whole superpowers folder, every other one, .git and .claude', () => {
+  const {repo, spec, root} = fresh();
+  const run = initRun({target: spec, cwd: repo, root});
+  assert.deepEqual(run.excluded, [sp(repo), canon(path.join(repo, 'packages/x/docs/superpowers')), canon(path.join(repo, '.git')), canon(path.join(repo, '.claude'))]);
+  assert.equal(run.checksDir, sp(repo) + '/checks');
+  assert.equal(run.kind, 'design'); assert.equal(run.alternatives, 2); assert.equal(run.state, 'open');
+  assert.ok(isInside(run.dir, canon(root))); assert.deepEqual(loadRun(run.dir), run);
+});
+test('a plan defaults to one alternative; the count can be given', () => {
+  const a = fresh(); const b = fresh();
+  assert.equal(initRun({target: a.plan, cwd: a.repo, root: a.root}).alternatives, 1);
+  assert.equal(initRun({target: b.plan, cwd: b.repo, root: b.root, alternatives: 3}).alternatives, 3);
+});
+test('init refuses a missing target, a target outside specs and plans, a bad count, and a session in another repo', () => {
+  const {repo, spec, elsewhere, root} = fresh(); const other = fresh();
+  assert.throws(() => initRun({target: path.join(repo, 'docs/superpowers/specs/nope.md'), cwd: repo, root}), /does not exist/);
+  assert.throws(() => initRun({target: elsewhere, cwd: repo, root}), /specs.*plans/);
+  assert.throws(() => initRun({target: spec, cwd: repo, root, alternatives: 0}), /1 to 4/);
+  assert.throws(() => initRun({target: spec, cwd: other.repo, root}), /run the check from a session inside/);
+  assert.deepEqual(openRuns(root), []);
+  assert.equal(fs.existsSync(root) ? fs.readdirSync(root).filter(n => n !== 'open').length : 0, 0);
+});
+test('one open check per repo: a second init is refused and names the first', () => {
+  const {repo, spec, plan, root} = fresh(); const other = fresh();
+  const first = initRun({target: spec, cwd: repo, root});
+  assert.throws(() => initRun({target: plan, cwd: repo, root}), new RegExp(reEscape(first.dir) + '[\\s\\S]*close'));
+  assert.equal(openRuns(root).length, 1);
+  assert.ok(initRun({target: other.spec, cwd: other.repo, root}));
+  assert.ok(same(openRunFor(path.join(repo, 'src'), root).dir, first.dir));
+  assert.equal(openRunFor(tmp(), root), null);
+});
+test('with a worktree inside the repo, each working directory finds its own check', () => {
+  const {repo, spec, root} = fresh();
+  const wt = makeRepo(path.join(repo, 'worktrees', 'feature'));
+  const outer = initRun({target: spec, cwd: repo, root}); const inner = initRun({target: wt.spec, cwd: wt.repo, root});
+  assert.ok(same(openRunFor(path.join(wt.repo, 'src'), root).dir, inner.dir));
+  assert.ok(same(openRunFor(path.join(repo, 'src'), root).dir, outer.dir));
+});
+test('closing releases the repo; a closed run is not open', () => {
+  const {repo, spec, root} = fresh();
+  const first = initRun({target: spec, cwd: repo, root});
+  closeRun(first, root); assert.equal(loadRun(first.dir).state, 'closed'); assert.equal(openRunFor(repo, root), null);
+  assert.ok(initRun({target: spec, cwd: repo, root}));
+});
+test('a rebuild takes over the lock from a run marked for it, once', () => {
+  const {repo, spec, root} = fresh();
+  const first = initRun({target: spec, cwd: repo, root});
+  assert.throws(() => initRun({target: spec, cwd: repo, root, rebuild: first.dir}), /not marked for rebuild/);
+  markRebuild(first);
+  const second = initRun({target: spec, cwd: repo, root, rebuild: first.dir});
+  assert.equal(second.previous, first.dir); assert.equal(loadRun(first.dir).state, 'closed');
+  assert.ok(same(openRunFor(repo, root).dir, second.dir));
+  markRebuild(second);
+  assert.throws(() => initRun({target: spec, cwd: repo, root, rebuild: second.dir}), /already rebuilt once/);
+});
+test('a claim is given once', () => {
+  const {repo, spec, root} = fresh();
+  const run = initRun({target: spec, cwd: repo, root});
+  assert.equal(claim(run, 'record'), true); assert.equal(claim(run, 'record'), false); assert.equal(claim(run, 'rebuild'), true);
+});
+test('a replay copies a closed run\'s files and records inside its own directory', () => {
+  const {repo, spec, root} = fresh();
+  const first = initRun({target: spec, cwd: repo, root});
+  for (const f of ['brief.md', 'original.md', 'selection.json']) fs.writeFileSync(path.join(first.dir, f), '{}');
+  fs.writeFileSync(path.join(first.dir, 'alternative-1.md'), alt(1)); fs.writeFileSync(path.join(first.dir, 'alternative-2.md'), alt(2));
+  assert.throws(() => initRun({target: spec, cwd: repo, root, replay: first.dir}), /not closed/);
+  closeRun(first, root);
+  const again = initRun({target: spec, cwd: repo, root, replay: first.dir});
+  for (const f of ['brief.md', 'original.md', 'alternative-1.md', 'alternative-2.md', 'selection.json']) assert.ok(fs.existsSync(path.join(again.dir, f)), f);
+  assert.equal(again.replay, first.dir); assert.equal(again.checksDir, again.dir); assert.equal(again.alternatives, 2);
+  closeRun(again, root);
+  const pair = initRun({target: spec, cwd: repo, root, replay: first.dir, alternatives: 1});   // the form test compares two approaches
+  assert.equal(fs.existsSync(path.join(pair.dir, 'alternative-2.md')), false); assert.ok(fs.existsSync(path.join(pair.dir, 'alternative-1.md')));
+});
+test('a brief source in a specs folder excludes its superpowers folder; one elsewhere excludes the file alone', () => {
+  const {repo, spec, plan, elsewhere, root} = fresh();
+  const run = initRun({target: plan, cwd: repo, root});
+  addSources(run, [spec, spec, elsewhere]);
+  assert.equal(run.excluded.filter(e => same(e, sp(repo))).length, 1);
+  assert.ok(run.excluded.some(e => same(e, elsewhere)));
+  assert.ok(!isExcluded(run, path.join(repo, 'design/notes/other.md'))); assert.ok(isExcluded(run, elsewhere));
+  assert.deepEqual(loadRun(run.dir).excluded, run.excluded);
+});
+test('what is excluded', () => {
+  const {repo, spec, plan, review, nested, root} = fresh();
+  const run = initRun({target: spec, cwd: repo, root});
+  for (const p of [spec, plan, review, nested, path.join(repo, '.git/HEAD'), path.join(repo, '.claude/worktrees/w/src/a.js'), path.join(repo, 'vendor/docs/superpowers/x.md'), path.join(os.homedir(), 'x.md'), run.dir]) assert.ok(isExcluded(run, p), p);
+  assert.ok(!isExcluded(run, path.join(repo, 'src/a.js')));
+});
+test('a repo that itself lives under .claude/worktrees can still be read', () => {
+  const root = path.join(tmp(), 'runs');
+  const wt = makeRepo(path.join(tmp(), '.claude', 'worktrees', 'feature'));
+  const run = initRun({target: wt.spec, cwd: wt.repo, root});
+  assert.ok(!isExcluded(run, path.join(wt.repo, 'src/a.js'))); assert.ok(isExcluded(run, wt.spec));
+});
+test('two runs started in the same second get different directories', () => {
+  const a = fresh(); const b = fresh(); const now = new Date();
+  assert.notEqual(initRun({target: a.spec, cwd: a.repo, root: a.root, now}).dir, initRun({target: b.spec, cwd: b.repo, root: a.root, now}).dir);
+});
+test('a lock whose run cannot be read is not an open run', () => {
+  const root = path.join(tmp(), 'runs');
+  fs.mkdirSync(path.join(root, 'open'), {recursive: true}); fs.writeFileSync(path.join(root, 'open', 'x.json'), '{');
+  assert.deepEqual(openRuns(root), []);
+});
+test('a check file is never overwritten', () => {
+  const {repo, spec, root} = fresh();
+  const run = initRun({target: spec, cwd: repo, root});
+  assert.match(writeCheckFile(run, 'one'), /checks\/2026-01-01-widget-design-check\.md$/);
+  const second = writeCheckFile(run, 'two'); assert.match(second, /-check-2\.md$/);
+  assert.equal(fs.readFileSync(second.replace('-check-2', '-check'), 'utf8'), 'one');
+  assert.match(writeCheckFile(run, 'three'), /-check-3\.md$/);
+});
+test('stamps are written once and denials are logged in order', () => {
+  const {repo, spec, root} = fresh();
+  const run = initRun({target: spec, cwd: repo, root});
+  assert.equal(hasStamp(run, 'judge.spawn'), false); stamp(run, 'judge.spawn'); stamp(run, 'judge.spawn'); assert.equal(hasStamp(run, 'judge.spawn'), true);
+  assert.deepEqual(denials(run), []);
+  logDenial(run, 'a'); logDenial(run, 'b'); assert.deepEqual(denials(run), ['a', 'b']);
+});
+test('paths: spaces, a not-yet-existing tail, a relative path, slashes and case', () => {
+  const {repo, spec} = fresh();
+  const d = tmp(); const p = canon(path.join(d, 'new', 'file.md'));
+  assert.ok(p.endsWith('/new/file.md')); assert.ok(!p.includes('\\'));
+  assert.ok(isInside(p, canon(d))); assert.ok(!isInside(canon(d + 'x'), canon(d)));
+  assert.ok(same(canon('src/../src/a.js', repo), path.join(repo, 'src/a.js')));
+  if (process.platform !== 'linux') assert.ok(same(canon(spec.toUpperCase()), spec));
+});
+test('Windows: a drive-letter path, a short name and a network-style path', {skip: process.platform !== 'win32'}, () => {
+  const {spec} = fresh();
+  assert.match(canon(spec), /^[A-Za-z]:\//);
+  const short = path.join(shortNameOf(path.dirname(spec)), path.basename(spec));
+  assert.ok(same(canon(short), spec));
+  assert.throws(() => canon('\\\\localhost\\C$' + spec.slice(2)), /network or device path/);
+  assert.throws(() => canon('//localhost/C$/x'), /network or device path/);
+});
