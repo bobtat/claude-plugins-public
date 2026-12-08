@@ -204,3 +204,8 @@ test('a folder whose name holds a line break is left out of the list and still e
   assert.ok(run.excluded.every(e => !e.includes('\n')));
   assert.throws(() => isExcluded(run, path.join(evil, 'x.md')), /control character/);
 });
+test('a rebuild keeps the number of alternatives the first run was given', () => {
+  const {repo, spec, root} = fresh();
+  const first = initRun({target: spec, cwd: repo, root, alternatives: 3}); markRebuild(first);
+  assert.equal(initRun({target: spec, cwd: repo, root, rebuild: first.dir}).alternatives, 3);
+});

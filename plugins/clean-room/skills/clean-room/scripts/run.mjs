@@ -196,6 +196,7 @@ export function initRun({target, cwd, alternatives, root = runsRoot(), now = new
     if (first.state !== 'rebuild') throw new Refusal(`${first.dir} is not marked for rebuild`);
     if (!claim(first, 'rebuild')) throw new Refusal(`${first.dir} is already being rebuilt`);
     run.previous = first.dir;
+    if (alternatives === undefined) run.alternatives = first.alternatives;
   }
   let source = null;
   if (replay !== undefined) {
