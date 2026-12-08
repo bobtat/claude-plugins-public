@@ -32,6 +32,25 @@ export function loadTranscripts(resultFile, projects = path.join(os.homedir(), '
   });
 }
 
+// Paths in a transcript are JSON text, so a Windows path may carry doubled backslashes and any letter case.
+const fold = s => (process.platform === 'win32' ? s.replaceAll('\\\\', '/').replaceAll('\\', '/').toLowerCase() : s);
+
+/**
+ * The clean-room agents that worked for this run. A check that was rebuilt has two runs in one
+ * session: an agent whose first read is another run's task file, and that never names this run's
+ * folder, worked for the other one and is checked when that run is.
+ */
+export function agentsOf(runDir, transcripts) {
+  const here = fold(canon(runDir)) + '/';
+  return transcripts.filter(t => {
+    if (!t.agentType.startsWith(OURS)) return false;
+    const first = t.entries.flatMap(e => (Array.isArray(e.message?.content) ? e.message.content : [])).find(b => b.type === 'tool_use' && b.name === 'Read');
+    const file = fold(String(first?.input?.file_path ?? ''));
+    const elsewhere = /\/task-(alternative-\d+|judge)\.md$/.test(file) && !file.startsWith(here);
+    return !elsewhere || fold(t.raw).includes(here);
+  });
+}
+
 const textOf = content => (typeof content === 'string' ? content : JSON.stringify(content ?? ''));
 const subjectOf = input => input?.file_path ?? input?.path ?? input?.pattern ?? '';
 
@@ -68,7 +87,7 @@ export function findLeaks({runDir, marker, transcripts}) {
     leaks.push('packet.md contains the marker outside the approach it belongs to');
   }
 
-  const ours = transcripts.filter(t => t.agentType.startsWith(OURS));
+  const ours = agentsOf(run.dir, transcripts);
   if (ours.length === 0) leaks.push('no clean-room agent transcript was found, so no call was checked');
   for (const t of ours) {
     const judge = t.agentType === JUDGE;
@@ -134,7 +153,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process
     process.stderr.write(`${leaks.length} leak(s) found:\n${leaks.map(l => `- ${l}`).join('\n')}\n`);
     process.exit(1);
   }
-  const ours = transcripts.filter(t => t.agentType.startsWith(OURS));
+  const ours = agentsOf(runDir, transcripts);
   const checked = ours.reduce((n, t) => n + t.entries.filter(e => e.type === 'user' && Array.isArray(e.message?.content) && e.message.content.some(b => b.type === 'tool_result')).length, 0);
   process.stdout.write(`no leak found: ${ours.length} clean-room agent(s), ${checked} tool result(s) checked\n`);
 }
