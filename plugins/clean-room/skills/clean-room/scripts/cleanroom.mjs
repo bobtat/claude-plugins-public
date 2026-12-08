@@ -6,7 +6,7 @@ import {parseDoc} from './markdown.mjs';
 import {parseRanges, extract, assertDisjoint, outline} from './extract.mjs';
 import {
   Refusal, runsRoot, canon, same, findDefaultTarget, initRun, loadRun, addSources, setReferences,
-  markRebuild, closeRun, claim, takeOver, release, writeCheckFile, stamps, denials,
+  markRebuild, closeRun, claim, takeOver, release, localDate, writeCheckFile, stamps, denials,
 } from './run.mjs';
 import {nextStep, stuck, writePacket, readyForJudge, writtenAlternatives} from './steps.mjs';
 import {decideOutcome, buildRecord, appendNote} from './outcome.mjs';
@@ -30,7 +30,6 @@ const inRun = (run, name) => path.join(run.dir, name);
 const has = (run, name) => fs.existsSync(inRun(run, name));
 const EMPTY_SELECTION = {brief: [], original: [], references: [], outline: null};
 const readSelection = run => (has(run, 'selection.json') ? JSON.parse(readText(inRun(run, 'selection.json'))) : EMPTY_SELECTION);
-const today = () => new Date().toISOString().slice(0, 10);
 
 function need(value, what) {
   if (value === undefined || String(value).startsWith('--')) throw new UsageError(`${what} is missing`);
@@ -186,7 +185,7 @@ function firstRun(run) {
 function writeRecord(run, {outcome, reason, problems = [], judgement = null, key = null, unplaceable}) {
   const text = buildRecord({
     run, selection: readSelection(run), alternatives: writtenAlternatives(run), judgement, key, outcome, reason, problems,
-    denials: denials(run), previous: firstRun(run), unplaceable, date: today(),
+    denials: denials(run), previous: firstRun(run), unplaceable, date: localDate(),
   });
   run.checkFile = writeCheckFile(run, text);
   closeRun(run, runsRoot());
