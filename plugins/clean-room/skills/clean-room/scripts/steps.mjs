@@ -133,3 +133,12 @@ export function nextStep(run, {order} = {}) {
   fs.writeFileSync(inRun(run, taskFile(step)), taskText(run, step));
   return {agent: agentFor(run, step), prompt: promptFor(run, step)};
 }
+
+/** True when every alternative the run asked for is in, usable, and only the judge remains. */
+export function readyForJudge(run) {
+  if (!exists(run, 'brief.md') || !exists(run, 'original.md')) return false;
+  return stuck(run) === null && !position(run).wantsMore;
+}
+
+/** Every alternative file written so far, in order. */
+export const writtenAlternatives = run => alternativesWritten(run).map(({n, text}) => ({n, text}));
