@@ -5,6 +5,8 @@
 const OURS = 'clean-room:';
 
 let raw = '';
+// Without this each chunk is decoded by itself, and a letter of two bytes that falls across two chunks is lost.
+process.stdin.setEncoding('utf8');
 for await (const chunk of process.stdin) raw += chunk;
 
 let input = null;
