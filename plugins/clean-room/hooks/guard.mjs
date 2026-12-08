@@ -25,7 +25,7 @@ if (input !== null && (String(input.agent_type ?? '').startsWith(OURS) || spawne
     input.cwd ||= process.cwd();
     const root = lib.runsRoot();
     const run = lib.openRunFor(input.cwd, root);
-    result = settle(decide(input, run, root), run, lib.stamp);
+    result = settle(decide(input, run, root), run, lib.stamp, lib.own);
     if (result.action === 'deny' && run !== null) {
       const subject = input.tool_input?.file_path ?? input.tool_input?.path ?? input.tool_input?.prompt ?? input.tool_input?.pattern ?? '';
       // The line goes into the record, tab-separated, so nothing in it may add a field or a line.

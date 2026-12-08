@@ -482,6 +482,41 @@ export function hasStamp(run, name) {
   return fs.existsSync(path.join(stampsDir(run), name));
 }
 
+/** Milliseconds since the stamp was written; Infinity when there is none. */
+export function stampAge(run, name) {
+  try {
+    return Date.now() - fs.statSync(path.join(stampsDir(run), name)).mtimeMs;
+  } catch {
+    return Infinity;
+  }
+}
+
+/** The id of the agent that holds this step, or null. */
+export function owner(run, step) {
+  try {
+    return fs.readFileSync(path.join(stampsDir(run), `${step}.owner`), 'utf8') || null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when this agent id is recorded against any step of the run. */
+export function ownsAStep(run, id) {
+  return stamps(run).some(name => name.endsWith('.owner') && owner(run, name.slice(0, -'.owner'.length)) === id);
+}
+
+/** Ties a step to the first agent to ask for it. True for that agent, then and afterwards; false for any other. */
+export function own(run, step, id) {
+  fs.mkdirSync(stampsDir(run), {recursive: true});
+  try {
+    fs.writeFileSync(path.join(stampsDir(run), `${step}.owner`), id, {flag: 'wx'});
+    return true;
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    return owner(run, step) === id;
+  }
+}
+
 export function stamps(run) {
   try { return fs.readdirSync(stampsDir(run)).filter(n => n !== 'denied.log'); } catch { return []; }
 }

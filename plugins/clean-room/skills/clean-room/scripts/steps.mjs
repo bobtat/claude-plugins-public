@@ -137,6 +137,12 @@ export function nextStep(run, {order} = {}) {
   if (reason !== null) {
     const file = reason.endsWith('is missing after its agent ran') ? awaited(run, {k, wantsMore}) : null;
     // Some sessions launch every agent in the background, so next can be asked while the agent is still writing.
+    if (file !== null) {
+      const waiting = wantsMore ? {role: 'alternative', n: k + 1} : {role: 'judge'};
+      if (!hasStamp(run, `${stepName(waiting)}.read`) && !hasStamp(run, `${stepName(waiting)}.spawn-2`)) {
+        throw new Refusal(`${file} is not written yet, and its agent has not read its task. If the agent is still starting, wait for it and run next again. If the Agent call ended before the agent started, spawn ${agentFor(run, waiting)} once more with the same prompt: ${promptFor(run, waiting)}`);
+      }
+    }
     if (file !== null) throw new Refusal(`${file} is not written yet. If its agent is still running, wait for it to finish and run next again; if it has returned, run record --failed`);
     throw new Refusal(`${reason}; run record --failed`);
   }

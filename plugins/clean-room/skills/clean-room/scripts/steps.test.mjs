@@ -68,14 +68,14 @@ test('a design run steps through two alternatives, the judge, and done', () => {
 test('an agent that ran and wrote nothing stops the sequence', () => {
   const run = extracted();
   assert.equal(stuck(run), null);
-  nextStep(run); stamp(run, 'alternative-1.spawn');
+  nextStep(run); stamp(run, 'alternative-1.spawn'); stamp(run, 'alternative-1.read');
   assert.equal(stuck(run), 'alternative-1.md is missing after its agent ran');
   assert.throws(() => nextStep(run), /alternative-1\.md is not written yet\..*run record --failed$/);
   assert.deepEqual(spawnedStep(run, 'alternative'), first); assert.equal(spawnedStep(run, 'judge'), null);
 });
 test('a judge that ran and wrote nothing stops the sequence too', () => {
   const run = extracted('plan');
-  nextStep(run); agentRan(run.dir, 'alternative-1', alt(1)); nextStep(run); stamp(run, 'judge.spawn');
+  nextStep(run); agentRan(run.dir, 'alternative-1', alt(1)); nextStep(run); stamp(run, 'judge.spawn'); stamp(run, 'judge.read');
   assert.equal(spawnedStep(run, 'alternative'), null); assert.deepEqual(spawnedStep(run, 'judge'), {role: 'judge'});
   assert.throws(() => nextStep(run), /judgement\.md is not written yet\..*run record --failed$/);
 });
@@ -131,7 +131,7 @@ test('a prompt whose path carries words is not the prompt, though it resolves to
 });
 test('an agent that was spawned and has not written may still be running, and next says to wait', () => {
   const run = extracted();
-  nextStep(run); stamp(run, 'alternative-1.spawn');
+  nextStep(run); stamp(run, 'alternative-1.spawn'); stamp(run, 'alternative-1.read');
   assert.throws(() => nextStep(run), /alternative-1\.md is not written yet.*still running, wait.*run next again.*has returned, run record --failed$/);
   assert.equal(stuck(run), 'alternative-1.md is missing after its agent ran');
 });
@@ -144,4 +144,11 @@ test('a task file names the folders the agent may list and search, and the files
     assert.match(t, new RegExp('\nFiles beside them:\n- ' + run.repo + '/README.md\n'));
     assert.doesNotMatch(t.split('Folders you may list and search:')[1], /superpowers|\.git/);
   }
+});
+test('an agent that was spawned and never read its task can be spawned once more, and next says how', () => {
+  const run = extracted();
+  const {agent, prompt} = nextStep(run); stamp(run, 'alternative-1.spawn');
+  assert.throws(() => nextStep(run), e => e.message.includes('has not read its task') && e.message.includes(`spawn ${agent} once more with the same prompt: ${prompt}`));
+  stamp(run, 'alternative-1.spawn-2');
+  assert.throws(() => nextStep(run), /alternative-1\.md is not written yet\..*run record --failed$/);
 });
