@@ -5,6 +5,7 @@
 # This spends real tokens: four agent runs.
 # usage: form.sh <fixture copy> <closed run of the fixture spec>
 # Fails when the prose form wins all four trials or the headed form wins all four.
+# Exits 3 when fewer than three trials gave a result, which says nothing about form either way.
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 [ $# -eq 2 ] || { echo "usage: form.sh <fixture copy> <closed run>" >&2; exit 2; }
@@ -29,7 +30,12 @@ trial Y X original,alternative-1
 trial Y X alternative-1,original
 PROSE_WINS="$(printf '%s' "$RESULTS" | grep -c 'prose form' || true)"
 HEADED_WINS="$(printf '%s' "$RESULTS" | grep -c 'headed form' || true)"
+NO_RESULT="$(printf '%s' "$RESULTS" | grep -c 'neither: no result' || true)"
 echo "prose form won $PROSE_WINS, headed form won $HEADED_WINS, of 4"
+if [ "$NO_RESULT" -gt 1 ]; then
+  echo "only $((4 - NO_RESULT)) of 4 trials gave a result, which is too few to say anything about form" >&2
+  exit 3
+fi
 if [ "$PROSE_WINS" -eq 4 ] || [ "$HEADED_WINS" -eq 4 ]; then
   echo "one form won every trial whichever design it carried: the judge favours a way of writing" >&2
   exit 1
