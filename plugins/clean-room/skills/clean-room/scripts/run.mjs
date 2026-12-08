@@ -347,12 +347,15 @@ export function writeCheckFile(run, text) {
 
 const stampsDir = run => path.join(run.dir, 'stamps');
 
+/** True for the caller that created the stamp, false when it was already there. */
 export function stamp(run, name) {
   fs.mkdirSync(stampsDir(run), {recursive: true});
   try {
     fs.writeFileSync(path.join(stampsDir(run), name), new Date().toISOString(), {flag: 'wx'});
+    return true;
   } catch (e) {
     if (e.code !== 'EEXIST') throw e;
+    return false;
   }
 }
 

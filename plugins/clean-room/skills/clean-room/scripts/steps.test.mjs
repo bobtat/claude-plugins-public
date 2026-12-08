@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {initRun, stamp} from './run.mjs';
-import {stepName, outputFile, taskFile, agentFor, promptFor, stepFromPrompt, taskText, spawnedStep, stuck, nextStep} from './steps.mjs';
+import {stepName, outputFile, taskFile, agentFor, promptFor, stepFromPrompt, taskText, spawnedStep, stuck, nextStep, writePacket} from './steps.mjs';
 import {makeRepo, tmp, alt, judgement, agentRan} from './fixtures.mjs';
 
 // A run that has been through extract: a brief and an original, nothing else.
@@ -112,4 +112,14 @@ test('next refuses before the brief and the original exist, and stuck reads noth
   fs.writeFileSync(path.join(run.dir, 'brief.md'), 'B\n');
   assert.throws(() => nextStep(run), /run outline first/);
   assert.deepEqual(fs.readdirSync(run.dir).sort(), ['brief.md', 'run.json']);
+});
+test('the packet and its key are written once: a second writer changes neither', () => {
+  const run = extracted();
+  agentRan(run.dir, 'alternative-1', alt(1)); agentRan(run.dir, 'alternative-2', alt(2));
+  const files = () => ['key.json', 'packet.md'].map(n => fs.readFileSync(path.join(run.dir, n), 'utf8'));
+  writePacket(run, ['original', 'alternative-1', 'alternative-2']);
+  const before = files();
+  writePacket(run, ['alternative-2', 'alternative-1', 'original']);
+  assert.deepEqual(files(), before);
+  assert.deepEqual(Object.values(JSON.parse(before[0])), ['original', 'alternative-1', 'alternative-2']);
 });

@@ -89,10 +89,21 @@ function agentCall(input, run, root) {
 }
 
 /**
+ * Writes the stamp a decision carries. Two hook processes can both decide to let the same spawn
+ * through before either writes, so the one that finds the stamp already taken refuses.
+ * @param {(run: Run, name: string) => boolean} stamp true for the caller that created it
+ */
+export function settle(result, run, stamp) {
+  if (!result.stamp) return result;
+  const first = stamp(run, result.stamp);
+  return !first && result.stamp.endsWith('.spawn') ? deny('this agent has already been spawned; run next to see what follows') : result;
+}
+
+/**
  * @param {{agent_type?: string, tool_name: string, tool_input: object, cwd: string}} input
  * @param {Run|null} run the open run for input.cwd
  * @returns {{action: 'pass'|'allow', stamp?: string} | {action: 'deny', reason: string}}
- * Reads the run directory; writes nothing. The caller writes the stamp.
+ * Reads the run directory; writes nothing. The caller writes the stamp, with settle.
  */
 export function decide(input, run, root) {
   try {

@@ -20,13 +20,12 @@ if (input !== null && (String(input.agent_type ?? '').startsWith(OURS) || spawne
   let result;
   try {
     // Imported here, not at the top: a failure to load must become a denial, since a hook that crashes blocks nothing.
-    const {decide} = await import('./decide.mjs');
+    const {decide, settle} = await import('./decide.mjs');
     const lib = await import('../skills/clean-room/scripts/run.mjs');
     input.cwd ||= process.cwd();
     const root = lib.runsRoot();
     const run = lib.openRunFor(input.cwd, root);
-    result = decide(input, run, root);
-    if (result.stamp) lib.stamp(run, result.stamp);
+    result = settle(decide(input, run, root), run, lib.stamp);
     if (result.action === 'deny' && run !== null) {
       const subject = input.tool_input?.file_path ?? input.tool_input?.path ?? input.tool_input?.prompt ?? input.tool_input?.pattern ?? '';
       lib.logDenial(run, [new Date().toISOString(), input.agent_type ?? 'session', input.tool_name, String(subject).slice(0, 200)].join('\t'));

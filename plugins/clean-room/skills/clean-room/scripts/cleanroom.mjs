@@ -125,7 +125,7 @@ function extractCommand(args) {
   if (sides.original.length > 0) fs.writeFileSync(inRun(run, 'original.md'), texts.original);
   // A plan's original comes from outline, which must follow whatever was just selected.
   else fs.rmSync(inRun(run, 'original.md'), {force: true});
-  fs.rmSync(inRun(run, 'packet.md'), {force: true});
+  for (const built of ['packet.md', 'key.json']) fs.rmSync(inRun(run, built), {force: true});
   fs.writeFileSync(inRun(run, 'selection.json'), JSON.stringify({brief: selection('brief'), original: selection('original'), references: run.references, outline: null}, null, 2));
 }
 

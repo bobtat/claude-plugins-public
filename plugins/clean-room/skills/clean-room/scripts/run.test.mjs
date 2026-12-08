@@ -179,3 +179,7 @@ test('a claim can be given back, and its age is known', () => {
   assert.ok(claim(run, 'record')); assert.ok(claimAge(run, 'record') < 5000); assert.equal(claim(run, 'record'), false);
   release(run, 'record'); assert.ok(claim(run, 'record')); assert.equal(claimAge(run, 'nothing'), Infinity);
 });
+test('a stamp says whether it was the first', () => {
+  const {repo, spec, root} = fresh(); const run = initRun({target: spec, cwd: repo, root});
+  assert.equal(stamp(run, 'alternative-1.spawn'), true); assert.equal(stamp(run, 'alternative-1.spawn'), false);
+});
