@@ -17,7 +17,8 @@ export class Refusal extends Error {}
 const CASE_INSENSITIVE = process.platform === 'win32' || process.platform === 'darwin';
 const key = p => (CASE_INSENSITIVE ? p.toLowerCase() : p);
 const slashes = p => p.replaceAll('\\', '/');
-const parent = p => path.posix.dirname(p);
+// The platform's dirname stops at a drive root; the posix one goes on from C: to the working directory.
+const parent = p => slashes(path.dirname(p));
 const base = p => path.posix.basename(p);
 
 export function runsRoot(env = process.env) {
@@ -73,6 +74,9 @@ export function same(a, b) {
 }
 
 /** A path is inside itself. */
+/** A path under root, measured from it. A root such as C:/ or / already ends in the slash. */
+export const below = (root, p) => p.slice(root.endsWith('/') ? root.length : root.length + 1);
+
 export function isInside(child, parentDir) {
   const c = key(canon(child));
   const p = key(canon(parentDir));
@@ -94,7 +98,7 @@ export function excludedBy(run, p) {
   if (!isInside(c, run.repo)) return `outside the repository ${run.repo}`;
   const entry = run.excluded.find(e => isInside(c, e));
   if (entry) return entry;
-  const relative = c.slice(canon(run.repo).length + 1);
+  const relative = below(canon(run.repo), c);
   // Measured from the repo, so a repo that itself lives under .claude/worktrees stays readable.
   if (hasExcludedSegment(relative)) return 'a .git, .claude, .superpowers or docs/superpowers folder';
   return null;
@@ -181,7 +185,7 @@ export function listable(run) {
   // for each pair took 40 seconds on a repository of 200 packages.
   const repo = key(run.repo);
   const excluded = run.excluded.map(e => key(e));
-  const isOut = k => excluded.some(e => k === e || k.startsWith(e + '/')) || hasExcludedSegment(k.slice(repo.length + 1));
+  const isOut = k => excluded.some(e => k === e || k.startsWith(e + '/')) || hasExcludedSegment(below(repo, k));
   const holdsExcluded = k => excluded.some(e => e.startsWith(k + '/'));
   const folders = [];
   const files = [];

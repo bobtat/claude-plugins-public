@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {parseDoc} from './markdown.mjs';
 import {sectionBody, unblind, nameFor} from './packet.mjs';
-import {isInside, canon} from './run.mjs';
+import {isInside, canon, below} from './run.mjs';
 
 /** @typedef {'verdict'|'void'|'failed'|'brief-insufficient'|'abandoned'|'rebuild'} Outcome */
 
@@ -112,7 +112,7 @@ const showRanges = ranges => ranges.map(([a, b]) => (a === b ? `${a}` : `${a}-${
 
 function relative(run, file) {
   const c = canon(file);
-  return isInside(c, run.repo) ? c.slice(canon(run.repo).length + 1) : c;
+  return isInside(c, run.repo) ? below(canon(run.repo), c) : c;
 }
 
 function selectionLines(run, selection) {
