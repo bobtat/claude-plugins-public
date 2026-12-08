@@ -260,8 +260,10 @@ function readLock(file) {
 const alternativeFiles = dir =>
   fs.readdirSync(dir).filter(n => /^alternative-\d+\.md$/.test(n)).sort((a, b) => parseInt(a.slice(12), 10) - parseInt(b.slice(12), 10));
 
+const sleep = ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+
 /** @returns {Run} */
-export function initRun({target, cwd, alternatives, root = runsRoot(), now = new Date(), rebuild, replay}) {
+export function initRun({target, cwd, alternatives, root = runsRoot(), now = new Date(), rebuild, replay, pause = sleep}) {
   const t = canon(target, cwd);
   if (!fs.existsSync(t) || !fs.statSync(t).isFile()) throw new Refusal(`${t} does not exist`);
   const kind = kindOf(t);
@@ -334,7 +336,9 @@ export function initRun({target, cwd, alternatives, root = runsRoot(), now = new
     } catch (e) {
       fs.rmSync(dir, {recursive: true, force: true});
       if (e.code !== 'EEXIST') throw e;
-      const open = readLock(lock);
+      let open = readLock(lock);
+      // The init that won makes the lock file and then fills it, so for a moment the file reads as empty.
+      for (let tries = 0; open === null && tries < 10; tries++) { pause(20); open = readLock(lock); }
       let held = null;
       try { held = loadRun(open); } catch { /* a run that is gone holds nothing */ }
       // close cannot end a run that is gone or already closed, so the person is told what can.

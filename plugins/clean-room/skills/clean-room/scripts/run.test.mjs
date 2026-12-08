@@ -333,3 +333,16 @@ test('the date of a check is the day where the person is, not the day in UTC', (
   assert.equal(localDate(new Date(2026, 11, 8, 23, 30)), '2026-12-08');
   assert.equal(localDate(new Date(2026, 0, 9, 0, 30)), '2026-01-09');
 });
+test('a lock that another init has made and not yet filled is waited for, not called left over', () => {
+  const a = fresh();
+  const held = initRun({target: a.spec, cwd: a.repo, root: a.root});
+  const lock = path.join(a.root, 'open', fs.readdirSync(path.join(a.root, 'open'))[0]);
+  const content = fs.readFileSync(lock, 'utf8');
+  fs.writeFileSync(lock, '');
+  let pauses = 0;
+  const pause = () => { if (++pauses === 2) fs.writeFileSync(lock, content); };
+  assert.throws(() => initRun({target: a.spec, cwd: a.repo, root: a.root, pause}), e => e.message.includes('a check is already open') && e.message.includes(held.dir));
+  fs.writeFileSync(lock, ''); pauses = 0;
+  assert.throws(() => initRun({target: a.spec, cwd: a.repo, root: a.root, pause: () => { pauses++; }}), /is left over.*delete/);
+  assert.ok(pauses >= 5);
+});
