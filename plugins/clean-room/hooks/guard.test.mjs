@@ -233,3 +233,19 @@ test('a spawn that sets anything but the prompt is refused, and the field is nam
   }
   assert.equal(e.spawn('clean-room:blind-designer', prompt, {description: 'step', run_in_background: false, model: undefined}).action, 'pass');
 });
+test('a listing is judged from the last folder spelled in plain characters, so a negated or absolute pattern reaches no further', () => {
+  const e = setup(); e.spawned('alternative-1');
+  const src = path.join(e.repo, 'src');
+  for (const input of [{pattern: '!src/**'}, {pattern: '@(src)/**'}, {pattern: '+(src)/**'}, {pattern: 'src,docs/**'}]) {
+    assert.match(e.designer('Glob', input).reason ?? '', /would show names under/, JSON.stringify(input));
+  }
+  // The Glob tool lets an absolute pattern override the folder it was given.
+  for (const input of [{pattern: canon(path.join(e.repo, 'docs')) + '/**', path: src}, {pattern: '/**', path: src}, {pattern: '//server/share/**', path: src}, {pattern: 'D:x/**', path: src}, {pattern: '~/**'}]) {
+    assert.ok(denied(e.designer('Glob', input)), JSON.stringify(input));
+  }
+  for (const input of [{pattern: '!x', path: src}, {pattern: 'src/!x/**'}, {pattern: 'src/**/*.js'}, {pattern: 'design/notes/*'}, {pattern: canon(src) + '/**'}]) {
+    assert.deepEqual(e.designer('Glob', input), {action: 'pass'}, JSON.stringify(input));
+  }
+  // Off Windows a backslash escapes the next character and is not a separator.
+  if (process.platform !== 'win32') assert.ok(denied(e.designer('Glob', {pattern: 'src\\/../docs/**'})));
+});
