@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawnSync} from 'node:child_process';
+import {spawnSync, spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {decide, pathVerdict, settle} from './decide.mjs';
 import {canon, initRun, markRebuild, stamp, hasStamp, own, denials} from '../skills/clean-room/scripts/run.mjs';
@@ -313,4 +313,18 @@ test('two agents that read one task together: only the first to be recorded hold
   assert.equal(a.action, 'allow'); assert.equal(b.action, 'allow');
   assert.equal(settle(a, e.run, stamp, own).action, 'allow');
   assert.match(settle(b, e.run, stamp, own).reason, /belongs to another agent/);
+});
+test('a path with an accented letter is judged whole however the hook input arrives in pieces', async () => {
+  const e = setup(); e.spawned('alternative-1');
+  const file = path.join(e.repo, 'docs/superpowers/specs/résumé.md');
+  const bytes = Buffer.from(JSON.stringify({agent_type: 'clean-room:blind-designer', tool_name: 'Read', tool_input: {file_path: file}, cwd: e.repo}));
+  const cut = bytes.indexOf(Buffer.from('é')) + 1;                                  // between the two bytes of the letter
+  const out = await new Promise(res => {
+    const child = spawn(process.execPath, [guardPath], {env: {...process.env, CLEAN_ROOM_RUNS: e.root}, stdio: ['pipe', 'pipe', 'inherit']});
+    let text = ''; child.stdout.on('data', d => { text += d; }); child.on('close', () => res(text));
+    child.stdin.write(bytes.subarray(0, cut));
+    setTimeout(() => child.stdin.end(bytes.subarray(cut)), 700);
+  });
+  const reason = JSON.parse(out).hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /résumé\.md is out of bounds/); assert.doesNotMatch(reason, /�/);
 });
