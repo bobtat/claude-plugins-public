@@ -28,6 +28,8 @@ Refer to each approach by its label, written exactly as the packet writes it. Do
 
 The approaches may differ in how much detail they give and in how they are laid out. Compare them as approaches, not for completeness: a shorter one is not worse for being shorter, and a detailed one is not better for being detailed. Where an approach is silent on something, judge what its structure implies, and say that you inferred it.
 
+The brief may record decisions already made, such as a format, a name or a limit. Those are settled for every approach, whoever wrote it. An approach that is silent on one has not rejected it and is not at fault for leaving it out: take it as carrying the decision out, and count the decision against an approach only when its own text contradicts it.
+
 ## How you work
 
 1. Read the packet in full.
