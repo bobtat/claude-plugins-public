@@ -240,3 +240,20 @@ test('the order of a packet can be forced only in a replay, so a real check keep
   assert.equal(r.status, 2); assert.match(r.stderr, /only for a replay/);
   assert.equal(fs.existsSync(path.join(dir, 'packet.md')), false);
 });
+test('a record that fails partway can be run again', () => {
+  const e = setup();
+  const dir = e.designRun(); e.judged(dir, 'alternative-1');
+  const checks = path.join(e.repo, 'docs/superpowers/checks'); fs.writeFileSync(checks, 'in the way');   // so the folder cannot be made
+  assert.equal(e.run(['record', dir]).status, 2);
+  fs.rmSync(checks);
+  assert.equal(e.json(['record', dir]).outcome, 'verdict');
+});
+test('a run whose record crashed can be closed, once the claim is plainly stale', () => {
+  const e = setup();
+  const dir = e.designRun(); e.judged(dir, 'alternative-1');
+  const claimFile = path.join(dir, 'claimed-record'); fs.writeFileSync(claimFile, '');
+  const r = e.run(['close', dir]); assert.equal(r.status, 2); assert.match(r.stderr, /try again in a minute/);
+  const old = new Date(Date.now() - 5 * 60 * 1000); fs.utimesSync(claimFile, old, old);
+  assert.match(fs.readFileSync(e.json(['close', dir]).checkFile, 'utf8'), /Outcome: abandoned/);
+  e.start(e.spec);                                                                 // and the repo is free again
+});
