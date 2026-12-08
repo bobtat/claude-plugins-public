@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {initRun, stamp} from './run.mjs';
 import {stepName, outputFile, taskFile, agentFor, promptFor, stepFromPrompt, taskText, spawnedStep, stuck, nextStep, writePacket} from './steps.mjs';
-import {makeRepo, tmp, alt, judgement, agentRan} from './fixtures.mjs';
+import {makeRepo, tmp, alt, judgement, agentRan, reEscape} from './fixtures.mjs';
 
 // A run that has been through extract: a brief and an original, nothing else.
 const extracted = (kind = 'design') => {
@@ -140,8 +140,8 @@ test('a task file names the folders the agent may list and search, and the files
   fs.writeFileSync(path.join(run.repo, 'README.md'), '# r\n');
   for (const step of [first, {role: 'judge'}]) {
     const t = taskText(run, step);
-    assert.match(t, new RegExp('\nFolders you may list and search:\n- ' + run.repo + '/design\n- ' + run.repo + '/src\n'));
-    assert.match(t, new RegExp('\nFiles beside them:\n- ' + run.repo + '/README.md\n'));
+    assert.match(t, new RegExp('\nFolders you may list and search:\n- ' + reEscape(run.repo) + '/design\n- ' + reEscape(run.repo) + '/src\n'));
+    assert.match(t, new RegExp('\nFiles beside them:\n- ' + reEscape(run.repo) + '/README.md\n'));
     assert.doesNotMatch(t.split('Folders you may list and search:')[1], /superpowers|\.git/);
   }
 });
