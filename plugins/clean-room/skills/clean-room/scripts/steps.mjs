@@ -1,0 +1,135 @@
+import fs from 'node:fs';
+import {Refusal, canon, same, hasStamp} from './run.mjs';
+import {sectionBody, takenText, isNoAlternative, buildPacket} from './packet.mjs';
+
+/** @typedef {import('./run.mjs').Run} Run */
+/** @typedef {{role: 'alternative', n: number} | {role: 'judge'}} Step */
+
+const MAX_ALTERNATIVES = 4;
+
+export const stepName = step => (step.role === 'judge' ? 'judge' : `alternative-${step.n}`);
+export const outputFile = step => (step.role === 'judge' ? 'judgement.md' : `alternative-${step.n}.md`);
+export const taskFile = step => `task-${stepName(step)}.md`;
+
+export function agentFor(run, step) {
+  if (step.role === 'judge') return 'clean-room:judge';
+  return run.kind === 'design' ? 'clean-room:blind-designer' : 'clean-room:blind-planner';
+}
+
+const inRun = (run, name) => `${run.dir}/${name}`;
+const exists = (run, name) => fs.existsSync(inRun(run, name));
+const read = (run, name) => fs.readFileSync(inRun(run, name), 'utf8');
+
+/** The whole prompt a clean-room agent is spawned with. The guard refuses any other. */
+export const promptFor = (run, step) => `Your task file is ${inRun(run, taskFile(step))}`;
+
+/** The step this prompt belongs to, or null for anything but that one line. */
+export function stepFromPrompt(run, prompt) {
+  const m = /^Your task file is ([^\r\n]+)$/.exec(String(prompt ?? '').trim());
+  if (!m) return null;
+  const name = /(?:^|[\\/])task-(?:alternative-([1-9])|judge)\.md$/.exec(m[1]);
+  if (!name) return null;
+  const step = name[1] === undefined ? {role: 'judge'} : {role: 'alternative', n: Number(name[1])};
+  if (step.role === 'alternative' && step.n > MAX_ALTERNATIVES) return null;
+  try {
+    return same(canon(m[1]), inRun(run, taskFile(step))) ? step : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Paths only. Nothing from the brief, the target or the session reaches an agent through this file. */
+export function taskText(run, step) {
+  const lines = step.role === 'judge'
+    ? [`Packet: ${inRun(run, 'packet.md')}`]
+    : [`Brief: ${inRun(run, 'brief.md')}`];
+  lines.push(`Write your result to: ${inRun(run, outputFile(step))}`, `Repository root: ${run.repo}`);
+  if (step.role === 'alternative' && step.n > 1) lines.push(`Approach already being developed: ${inRun(run, 'taken.md')}`);
+  lines.push('', 'Do not read or search these paths:', ...run.excluded.map(e => `- ${e}`));
+  if (run.references.length > 0) lines.push('', 'Reference files you may read:', ...run.references.map(r => `- ${r}`));
+  return lines.join('\n') + '\n';
+}
+
+// The alternatives written so far, which must be numbered 1..k.
+function alternativesWritten(run) {
+  const found = [];
+  for (let n = 1; n <= MAX_ALTERNATIVES; n++) {
+    if (exists(run, `alternative-${n}.md`)) found.push({n, name: `alternative-${n}.md`, text: read(run, `alternative-${n}.md`)});
+  }
+  return found;
+}
+
+// Where the run stands, read from its files alone.
+function position(run) {
+  const written = alternativesWritten(run);
+  const k = written.length;
+  const inSequence = written.every((a, i) => a.n === i + 1);
+  const malformed = written.find(a => sectionBody(a.text, 'Approach') === null);
+  const wantsMore = inSequence && !malformed && k < run.alternatives && (k === 0 || !isNoAlternative(written[k - 1].text));
+  const usable = malformed ? [] : written.filter(a => !isNoAlternative(a.text));
+  return {written, k, inSequence, malformed, wantsMore, usable};
+}
+
+/** Reads only. Why the run cannot go on, or null. */
+export function stuck(run) {
+  if (!exists(run, 'brief.md') || !exists(run, 'original.md')) return null;
+  const {k, inSequence, malformed, wantsMore, usable} = position(run);
+  if (!inSequence) return 'the alternative files are not numbered in sequence';
+  if (malformed) return `${malformed.name} has no ## Approach section`;
+  if (wantsMore) {
+    return hasStamp(run, `alternative-${k + 1}.spawn`) ? `alternative-${k + 1}.md is missing after its agent ran` : null;
+  }
+  if (exists(run, 'judgement.md')) return null;
+  if (hasStamp(run, 'judge.spawn')) return 'judgement.md is missing after its agent ran';
+  if (usable.length === 0) return 'no alternative to compare';
+  return null;
+}
+
+/** The step of this role that was spawned through the guard and has not written yet. */
+export function spawnedStep(run, role) {
+  if (role === 'judge') {
+    return hasStamp(run, 'judge.spawn') && !exists(run, 'judgement.md') ? {role: 'judge'} : null;
+  }
+  for (let n = 1; n <= MAX_ALTERNATIVES; n++) {
+    if (hasStamp(run, `alternative-${n}.spawn`) && !exists(run, `alternative-${n}.md`)) return {role: 'alternative', n};
+  }
+  return null;
+}
+
+/** Writes packet.md and key.json from the original and every alternative that offers an approach. */
+export function writePacket(run, order) {
+  const {usable} = position(run);
+  let built;
+  try {
+    built = buildPacket({brief: read(run, 'brief.md'), original: read(run, 'original.md'), alternatives: usable, order});
+  } catch (e) {
+    throw new Refusal(e.message);
+  }
+  fs.writeFileSync(inRun(run, 'key.json'), JSON.stringify(built.key, null, 2));
+  fs.writeFileSync(inRun(run, 'packet.md'), built.packet);
+}
+
+/**
+ * What to spawn next, after writing what that agent needs. Asking twice before
+ * the spawn gives the same answer.
+ * @returns {{agent: string, prompt: string} | {done: true}}
+ */
+export function nextStep(run, {order} = {}) {
+  if (!exists(run, 'brief.md')) throw new Refusal('run extract first');
+  if (!exists(run, 'original.md')) throw new Refusal(run.kind === 'plan' ? 'run outline first' : 'run extract first');
+  const reason = stuck(run);
+  if (reason !== null) throw new Refusal(`${reason}; run record --failed`);
+
+  const {written, k, wantsMore} = position(run);
+  let step;
+  if (wantsMore) {
+    step = {role: 'alternative', n: k + 1};
+    if (k >= 1) fs.writeFileSync(inRun(run, 'taken.md'), takenText(written));
+  } else {
+    if (exists(run, 'judgement.md')) return {done: true};
+    step = {role: 'judge'};
+    if (!exists(run, 'packet.md')) writePacket(run, order);
+  }
+  fs.writeFileSync(inRun(run, taskFile(step)), taskText(run, step));
+  return {agent: agentFor(run, step), prompt: promptFor(run, step)};
+}
