@@ -6,7 +6,8 @@ import {isInside, canon} from './run.mjs';
 /** @typedef {'verdict'|'void'|'failed'|'brief-insufficient'|'abandoned'|'rebuild'} Outcome */
 
 const JUDGE_SECTIONS = ['Per requirement', 'Material differences', 'Feasibility', 'Brief problems', 'Verdict', 'Excluded paths seen'];
-const isNone = body => /^none\.?$/i.test(body.trim());
+// The one word, with the list marker or emphasis an agent may put around it. Anything looser is read as a report.
+const isNone = body => /^(?:[-*+]\s+)?[*_`]*none[*_`]*\.?[*_`]*$/i.test(body.trim());
 
 /**
  * What an agent says it saw from an excluded path: [] for "none", the lines
