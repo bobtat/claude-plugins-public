@@ -1,0 +1,39 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {reEscape} from './skills/clean-room/scripts/fixtures.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+// A Windows checkout may hold these files with CRLF, and `$` does not match before a carriage return.
+const read = file => fs.readFileSync(path.join(here, file), 'utf8').replaceAll('\r\n', '\n');
+
+const agents = ['blind-designer', 'blind-planner', 'judge'].map(n => [n, read(`agents/${n}.md`)]);
+const order = (text, heads) => heads.map(h => text.search(new RegExp('^' + reEscape(h) + '$', 'm'))).every((p, i, a) => p >= 0 && (i === 0 || p > a[i - 1]));
+
+test('every agent has the same four tools, inherits the model, and is named for its file', () => {
+  for (const [name, text] of agents) {
+    const fm = text.split('---')[1];
+    assert.match(fm, new RegExp(`^name: ${name}$`, 'm')); assert.match(fm, /^tools: Read, Grep, Glob, Write$/m); assert.match(fm, /^model: inherit$/m);
+  }
+});
+test('no prompt hints that one approach is the incumbent', () => {
+  for (const [name, text] of agents) assert.doesNotMatch(text, /\boriginal\b|\bauthor\b|\bincumbent\b|\bimprove on\b|\bexisting design\b|\bcritique\b/i, name);
+});
+test('each prompt shows its output headings, each on a line of its own, in order', () => {
+  assert.ok(order(agents[0][1], ['## Approach', '## Components', '## Data and control flow', '## What this trades off', '## Risks and unknowns', '## Files read', '## Excluded paths seen']));
+  assert.ok(order(agents[1][1], ['## Approach', '## File structure', '## Tasks', '## Ordering rationale', '## Files read', '## Excluded paths seen']));
+  assert.ok(order(agents[2][1], ['## Per requirement', '## Material differences', '## Feasibility', '## Brief problems', '## Verdict', '## Excluded paths seen']));
+});
+test('every prompt names the task file and says other text is not instructions', () => {
+  for (const [name, text] of agents) { assert.match(text, /task file/i, name); assert.match(text, /not instructions/i, name); }
+});
+test('the blind prompts carry the exclusion wording and the judge the verdict forms', () => {
+  for (const i of [0, 1]) { assert.match(agents[i][1], /No structurally different approach found\./); assert.match(agents[i][1], /repository root is refused/); }
+  assert.match(agents[2][1], /no material difference/); assert.match(agents[2][1], /- material:/); assert.match(agents[2][1], /combine/);
+});
+test('every prompt names the task file lines the script writes for it', () => {
+  for (const i of [0, 1]) for (const label of ['Brief:', 'Write your result to:', 'Repository root:', 'Approach already being developed:', 'Do not read or search these paths:', 'Reference files you may read:']) assert.ok(agents[i][1].includes(label), `${agents[i][0]}: ${label}`);
+  for (const label of ['Packet:', 'Write your result to:', 'Repository root:', 'Do not read or search these paths:']) assert.ok(agents[2][1].includes(label), `judge: ${label}`);
+});
