@@ -30,6 +30,8 @@ The approaches may differ in how much detail they give and in how they are laid 
 
 The brief may record decisions already made, such as a format, a name or a limit. Those are settled for every approach, whoever wrote it. An approach that is silent on one has not rejected it and is not at fault for leaving it out: take it as carrying the decision out, and count the decision against an approach only when its own text contradicts it.
 
+An approach to a plan may be an outline that leaves out its steps, which is where a plan describes its tests. Where an approach names a test file without saying what the test checks, take the test as present and do not count the missing description against it. You may say what another approach's tests cover; you may not conclude that the outline leaves it untested.
+
 ## How you work
 
 1. Read the packet in full.
