@@ -4,6 +4,13 @@ import {parseDoc} from './markdown.mjs';
 const bare = line => line.replace(/\r?\n$/, '');
 const reEscape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const wholeLabel = label => new RegExp(`(?<!\\w)${reEscape(label)}(?!\\w)`, 'gi');
+// A label where the judge wrote it: its word in any letter case, its letter or number as the packet prints it.
+// With the letter in any case too, "this approach a better fit" became "this the original better fit".
+const labelAsWritten = label => {
+  const cut = label.lastIndexOf(' ');
+  const word = [...label.slice(0, cut)].map(c => (/[a-z]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : reEscape(c))).join('');
+  return new RegExp(`(?<!\\w)${word} ${reEscape(label.slice(cut + 1))}(?!\\w)`, 'g');
+};
 
 // The lines of the first level-2 section with this heading: [first body line, last body line], or null.
 function sectionSpan(doc, heading) {
@@ -117,7 +124,7 @@ export function buildPacket({brief, original, alternatives, order, random, token
 export function unblind(text, key) {
   let out = text;
   for (const label of Object.keys(key).sort((a, b) => b.length - a.length)) {
-    out = out.replace(wholeLabel(label), nameFor(key[label]));
+    out = out.replace(labelAsWritten(label), nameFor(key[label]));
   }
   return out;
 }
