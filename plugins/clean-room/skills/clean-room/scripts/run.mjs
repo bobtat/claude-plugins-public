@@ -136,15 +136,36 @@ export function kindOf(target) {
 }
 
 export function findDefaultTarget(cwd) {
+  const here = canon(cwd);
+  const found = newestDocument(here);
+  if (found !== null) return found;
+  // init takes any working directory inside the repository when a path is given, so the same holds without one.
+  // Outside a repository nothing above the working directory is looked at: it could be anyone's folder.
+  let top = null;
+  for (let dir = here; top === null; dir = parent(dir)) {
+    if (fs.existsSync(path.join(dir, '.git'))) top = dir;
+    else if (parent(dir) === dir) return null;
+  }
+  for (let dir = here; !same(dir, top);) {
+    dir = parent(dir);
+    const above = newestDocument(dir);
+    if (above !== null) return above;
+  }
+  return null;
+}
+
+function newestDocument(base) {
   let newest = null;
   for (const folder of ['specs', 'plans']) {
-    const dir = path.join(cwd, 'docs', 'superpowers', folder);
+    const dir = path.join(base, 'docs', 'superpowers', folder);
     let names;
     try { names = fs.readdirSync(dir); } catch { continue; }
     for (const name of names) {
       if (!name.toLowerCase().endsWith('.md')) continue;
       const file = path.join(dir, name);
-      const stat = fs.statSync(file);
+      let stat;
+      // A link whose target is gone cannot be read, and is not the document anyone means.
+      try { stat = fs.statSync(file); } catch { continue; }
       if (stat.isFile() && (newest === null || stat.mtimeMs > newest.mtimeMs)) newest = {file, mtimeMs: stat.mtimeMs};
     }
   }
