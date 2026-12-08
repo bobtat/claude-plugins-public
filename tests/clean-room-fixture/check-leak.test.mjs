@@ -140,3 +140,12 @@ test('a tool the service runs for the agent, such as an advisor, is reported lik
   assert.deepEqual(found.filter(l => /advisor/.test(l)).length, 1);
   assert.match(found.join('\n'), /clean-room:blind-designer .* used advisor, which these agents should not have/);
 });
+test('a rebuilt check has two runs in one session, and each run is checked against its own agents', () => {
+  const e = finished(); const other = finished();
+  assert.deepEqual(leaks(e, [...clean(e), ...clean(other)]), []);
+  // An agent of this run that reads the other run's files is still a leak.
+  const t = clean(e);
+  t[0] = agent('clean-room:blind-designer', call(e, 'Read', {file_path: e.inRun('task-alternative-1.md')}), call(e, 'Read', {file_path: other.inRun('original.md')}, 'x'));
+  assert.ok(leaks(e, t).some(l => /original\.md/.test(l)));
+  assert.ok(leaks(e, clean(other)).some(l => /no clean-room agent transcript/.test(l)));
+});
