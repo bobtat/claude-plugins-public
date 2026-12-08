@@ -1,0 +1,7 @@
+The export runs as a queued job that writes the file to disk, and the person downloads the finished file. A new module, `src/export-jobs.js`, keeps a queue of export jobs in memory and runs one at a time. Asking for an export, `POST /exports` in `src/routes.js`, adds a job and answers at once with the job's id. The job reads widgets one at a time from `each()` and appends each as a line to a file in the system's temporary folder, so the server holds one row at a time however large the store is.
+
+A second module, `src/csv-escape.js`, turns one value into one field: it quotes the value when it contains a comma, a double quote, a carriage return or a line feed, and doubles any double quote inside it. Two more routes complete the flow: `GET /exports/<id>` reports whether the job is queued, running, done or failed, and `GET /exports/<id>/file` sends the finished file with `fs.createReadStream`. The JSON export is not touched.
+
+No request stays open for longer than a moment, a failed job reports a clear status instead of a file that ends early, and a finished file can be downloaded again without reading the store a second time. The cost is that the person makes three requests instead of one, the files take disk space until something removes them, and the queue is lost when the server restarts.
+
+No new dependency is needed. The unknowns are how much disk the largest export takes, when a finished file should be deleted, and whether support staff will accept a two-step download.

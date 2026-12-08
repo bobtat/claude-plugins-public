@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - 'plugins/clean-room/**'
+      - 'tests/clean-room-fixture/**'
       - '.claude-plugin/marketplace.json'
       - '.github/workflows/clean-room.yml'
 
@@ -35,4 +36,4 @@ jobs:
         with:
           node-version: 22
       - name: Run tests
-        run: node --test "plugins/clean-room/**/*.test.mjs"
+        run: node --test "plugins/clean-room/**/*.test.mjs" "tests/clean-room-fixture/**/*.test.mjs"
