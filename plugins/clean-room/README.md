@@ -85,7 +85,8 @@ Every other agent and session passes straight through the guard. The hook still 
 - **The exclusions are by path.** A copy of the document kept elsewhere in the repository, outside a `docs/superpowers` folder, is not excluded. Neither is a code comment that describes the design.
 - **A design already built cannot be hidden.** If the code implements the document, the code shows the blind agents the answer. The skill asks before going on.
 - **The guard holds the three agents, not the session that runs the check.** That session has a shell. The script keeps text out of its hands and decides the outcome, but a session set on defeating the check could. It can also send a message to an agent it spawned: the skill forbids that, and the guard refuses every call a resumed agent makes once its file is written, but the message itself cannot be stopped.
-- **Superpowers documents only:** a file in a folder named `specs` or `plans`.
+- **The guard cannot require the foreground everywhere.** It refuses a spawn that asks for the background. In a session whose Agent tool launches every agent in the background without being asked, there is nothing to refuse: the skill then waits for each agent before going on. If the check is recorded as `failed` while an agent is still working, that agent's write is refused afterwards.
+- **Superpowers documents only:** a file in a folder named `specs` or `plans`, and not one at the top of the repository, where excluding its parent folder would exclude all the code.
 - **There is one check open per repo at a time.** A check that a crashed session left open is ended with the script's `close` command; the refusal names it.
 - **No automatic trigger yet.** The check runs when you type the command.
 

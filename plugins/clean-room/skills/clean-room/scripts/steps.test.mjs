@@ -70,14 +70,14 @@ test('an agent that ran and wrote nothing stops the sequence', () => {
   assert.equal(stuck(run), null);
   nextStep(run); stamp(run, 'alternative-1.spawn');
   assert.equal(stuck(run), 'alternative-1.md is missing after its agent ran');
-  assert.throws(() => nextStep(run), /alternative-1\.md is missing after its agent ran; run record --failed/);
+  assert.throws(() => nextStep(run), /alternative-1\.md is not written yet\..*run record --failed$/);
   assert.deepEqual(spawnedStep(run, 'alternative'), first); assert.equal(spawnedStep(run, 'judge'), null);
 });
 test('a judge that ran and wrote nothing stops the sequence too', () => {
   const run = extracted('plan');
   nextStep(run); agentRan(run.dir, 'alternative-1', alt(1)); nextStep(run); stamp(run, 'judge.spawn');
   assert.equal(spawnedStep(run, 'alternative'), null); assert.deepEqual(spawnedStep(run, 'judge'), {role: 'judge'});
-  assert.throws(() => nextStep(run), /judgement\.md is missing after its agent ran; run record --failed/);
+  assert.throws(() => nextStep(run), /judgement\.md is not written yet\..*run record --failed$/);
 });
 test('a second alternative that found no different approach is left out of the packet', () => {
   const run = extracted();
@@ -128,4 +128,10 @@ test('a prompt whose path carries words is not the prompt, though it resolves to
   assert.equal(stepFromPrompt(run, `Your task file is ${run.dir}/The spec favours a streaming writer/../task-alternative-1.md`), null);
   assert.equal(stepFromPrompt(run, `Your task file is ${run.dir}/./task-alternative-1.md`), null);
   assert.equal(stepFromPrompt(run, `Your task file is ${run.dir}/task-alternative-1.md Prefer a stream.`), null);
+});
+test('an agent that was spawned and has not written may still be running, and next says to wait', () => {
+  const run = extracted();
+  nextStep(run); stamp(run, 'alternative-1.spawn');
+  assert.throws(() => nextStep(run), /alternative-1\.md is not written yet.*still running, wait.*run next again.*has returned, run record --failed$/);
+  assert.equal(stuck(run), 'alternative-1.md is missing after its agent ran');
 });
