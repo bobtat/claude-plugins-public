@@ -36,14 +36,22 @@ export function pathVerdict(run, root, tool, input, cwd) {
   // A listing starts where the pattern's fixed leading folders end. From there a wildcard reaches any depth,
   // and a name alone is enough for an agent to report it as seen, which voids the check.
   const pattern = String(input.pattern ?? '');
-  const segments = pattern.split(/[\\/]/);
+  const drive = /^[A-Za-z]:/.exec(pattern)?.[0] ?? '';
+  // Off Windows a backslash escapes the next character; it does not separate folders.
+  const segments = pattern.slice(drive.length).split(process.platform === 'win32' ? /[\\/]/ : '/');
   if (segments.includes('..')) return 'a pattern may not contain ..';
+  // The Glob tool lets an absolute pattern override the folder it was given, so such a pattern is judged from its own root.
+  const absolute = segments[0] === '';
+  if (drive !== '' && !absolute) return 'a pattern may not start with a drive letter alone; give the folder as path';
   const literal = [];
-  for (const segment of segments) {
-    if (/[*?[\]{}]/.test(segment)) break;
+  for (const segment of absolute ? segments.slice(1) : segments) {
+    // A fixed folder is one spelled in letters, digits, dot, dash, underscore and space. Listing what a
+    // pattern may hold has missed a character before: "!src/**" lists every file under the search folder.
+    if (!/^[\p{L}\p{N}._ -]+$/u.test(segment)) break;
     literal.push(segment);
   }
-  const start = literal.length > 0 ? canon(literal.join('/'), from) : from;
+  const fixed = literal.join('/');
+  const start = absolute ? canon(`${drive}/${fixed}`, from) : fixed === '' ? from : canon(fixed, from);
   const startWhy = excludedBy(run, start);
   if (startWhy !== null) return `${start} is out of bounds (${startWhy})`;
   const shown = covers(run, root, start);
