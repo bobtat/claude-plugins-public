@@ -87,8 +87,16 @@ test('no prompt says a listing from the repository root is allowed, and each poi
     assert.match(text, /listing or a search that starts at the repository root is refused/, name);
   }
 });
+test('every prompt tells the agent not to call an advisor it is offered', () => {
+  for (const [name, text] of agents) assert.match(text, /`advisor`[^\n]*Do not call it/, name);
+});
 test('the README no longer says file names are visible, and says where a listing may start', () => {
   const r = read('README.md');
   assert.doesNotMatch(r, /File names are visible/);
   assert.match(r, /listing that starts above an excluded path is refused/);
+});
+test('the README says an advisor is not removed, and no longer that no other tool can reach the agents', () => {
+  const r = read('README.md');
+  assert.doesNotMatch(r, /Not available to them/);
+  assert.match(r, /An advisor is not removed/);
 });

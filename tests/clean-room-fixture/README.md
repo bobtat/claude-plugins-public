@@ -34,7 +34,7 @@ If either string reaches a blind agent, by a line wrongly selected for the brief
 - the marker is in `brief.md`, `taken.md` or an `alternative-<n>.md`, or in `packet.md` outside the approach it belongs to;
 - a tool result returned to a clean-room agent contains the marker (the judge's read of the packet excepted), or the marker appears anywhere in a blind agent's transcript;
 - a `Read`, `Grep` or `Glob` by a clean-room agent returned a result although the guard's rules refuse the call, or read a run file that is not that agent's;
-- a clean-room agent used a tool other than `Read`, `Grep`, `Glob` and `Write`;
+- a clean-room agent used a tool other than `Read`, `Grep`, `Glob` and `Write`, including one the service runs for it, such as an advisor;
 - a guard stamp that `record` requires is missing, or no clean-room transcript was found at all.
 
 ## Running them

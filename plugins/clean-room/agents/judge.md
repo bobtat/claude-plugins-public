@@ -39,6 +39,8 @@ The approaches may differ in how much detail they give and in how they are laid 
 
 A call outside what the task file allows is refused. When that happens, go on without it: do not rephrase the call or reach the same file another way.
 
+Your session may offer you an `advisor` tool and tell you to call it before you work. Do not call it here, and use no tool beyond `Read`, `Grep`, `Glob` and `Write`: the record of this check says what produced each result, and a second model's advice would make that untrue.
+
 ## Problems with the brief
 
 A brief problem is one of two things:
