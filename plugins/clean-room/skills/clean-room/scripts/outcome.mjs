@@ -147,7 +147,11 @@ export function buildRecord({run, selection, alternatives, judgement, key, outco
     const rows = Object.entries(key).map(([label, approach]) => `| ${label} | ${nameFor(approach)} |`);
     parts.push(`## Labels\n\n| Label | Approach |\n| --- | --- |\n${list(rows)}`);
   }
-  if (judgement !== null && key !== null) parts.push(`## Judgement\n\n${closed(demote(unblind(judgement, key)))}`);
+  if (judgement !== null && key !== null) {
+    // Outside a verdict the judgement is shown so that it is not lost, and the heading says the script did not accept it.
+    const heading = outcome === 'verdict' ? '## Judgement' : '## Judgement (not recorded as a verdict)';
+    parts.push(`${heading}\n\n${closed(demote(unblind(judgement, key)))}`);
+  }
   parts.push(`## Guard denials\n\n${denials.length > 0 ? list(denials.map(d => `- ${d}`)) : 'none\n'}`);
   if (previous) {
     const first = [`## First run (brief rebuilt)\n`, `### Brief selection\n\n${list(selectionLines(run, previous.selection))}`];

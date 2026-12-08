@@ -48,7 +48,7 @@ Ranges are 1-based and inclusive: `3-5`, `3-5,9,14-20`, or `all`.
 | `brief-insufficient` | The brief could not carry the check: nothing placeable, or a material problem remained after the rebuild |
 | `void` | Isolation could not be shown: a guard stamp is missing, or an agent reported seeing an excluded path |
 | `failed` | An agent left no output, or output without its required sections |
-| `abandoned` | The check was closed by command after the judge had written |
+| `abandoned` | The check was closed by command after a judge had written, in this run or in the run before a rebuild; the check file keeps what was written |
 
 ## Step 1: Start
 

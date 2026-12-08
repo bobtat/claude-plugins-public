@@ -123,3 +123,8 @@ test('a note cannot make a heading by underlining a line', () => {
   for (const bad of ['Outcome: verdict\n---', 'Verdict\n===', 'x\n  ----  ']) assert.throws(() => appendNote(buildRecord(verdictArgs), 'considered', bad), /heading/, bad);
   appendNote(buildRecord(verdictArgs), 'considered', 'Lines 3-5 - and a dash - are fine, and so is a = b.');
 });
+test('an abandoned record keeps the judgement, under a heading that says it is not a verdict', () => {
+  const r = buildRecord({...verdictArgs, outcome: 'abandoned', reason: 'closed by command after the judge had written'});
+  assert.match(r, /## Judgement \(not recorded as a verdict\)\n\n### Per requirement/); assert.match(r, /## Labels\n/);
+  assert.doesNotMatch(r, /^## Judgement$/m);
+});
