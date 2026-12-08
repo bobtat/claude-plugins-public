@@ -60,7 +60,18 @@ export const OWNER_DECISIONS = [10, 12];
 export const reEscape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // The space is deliberate: every path the script handles must survive one.
-export const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'clean room '));
+const made = [];
+export const tmp = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clean room '));
+  made.push(dir);
+  return dir;
+};
+// Each test file runs in a process of its own, and one run of the suite made more than two hundred of these folders.
+process.on('exit', () => {
+  for (const dir of made) {
+    try { fs.rmSync(dir, {recursive: true, force: true, maxRetries: 3}); } catch { /* still in use; the system clears it later */ }
+  }
+});
 
 export const alt = (n, {seen = 'none'} = {}) =>
   `## Approach\nUse a queue ${n}.\n\n## Components\n- q\n\n## Files read\n- src/a.js\n\n## Excluded paths seen\n${seen}\n`;
