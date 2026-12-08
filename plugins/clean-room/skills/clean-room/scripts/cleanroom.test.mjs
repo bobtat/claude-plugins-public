@@ -276,3 +276,16 @@ test('a reference cannot be Markdown or a file the check already uses', () => {
   assert.equal(fs.existsSync(path.join(dir, 'brief.md')), false);
   assert.deepEqual(loadRun(dir).references, []);
 });
+test('a file the original is taken from is excluded like a brief source', () => {
+  const e = setup();
+  const dir = e.start(e.spec);
+  ok(e.run(['extract', dir, '--brief', e.spec, '3-5', '--original', e.elsewhere, '7-12']));
+  assert.ok(isExcluded(loadRun(dir), e.elsewhere));
+});
+test('selecting again replaces the references, so one that was dropped is no longer readable', () => {
+  const e = setup();
+  const dir = e.start(e.plan);
+  ok(e.run(['extract', dir, '--brief', e.spec, 'all', '--reference', e.mockup]));
+  ok(e.run(['extract', dir, '--brief', e.spec, 'all']));
+  assert.deepEqual(loadRun(dir).references, []);
+});

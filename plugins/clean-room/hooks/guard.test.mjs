@@ -208,3 +208,10 @@ test('a denial line keeps its four fields whatever the path holds', () => {
   const line = denials(e.run).at(-1);
   assert.equal(line.split('\t').length, 4); assert.doesNotMatch(line, /\u001b/);
 });
+test('superpowers\' working folder is out of bounds for reading and searching', () => {
+  const e = setup(); e.spawned('alternative-1');
+  const brief = path.join(e.repo, '.superpowers/sdd/plan/task-1-brief.md'); fs.mkdirSync(path.dirname(brief), {recursive: true}); fs.writeFileSync(brief, 'plan text');
+  assert.ok(denied(e.designer('Read', {file_path: brief})));
+  assert.ok(denied(e.designer('Grep', {pattern: 'x', path: path.join(e.repo, '.superpowers')})));
+  assert.ok(denied(e.designer('Glob', {pattern: '.superpowers/**'})));
+});

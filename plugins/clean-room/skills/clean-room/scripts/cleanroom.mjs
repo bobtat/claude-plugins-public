@@ -5,7 +5,7 @@ import path from 'node:path';
 import {parseDoc} from './markdown.mjs';
 import {parseRanges, extract, assertDisjoint, outline} from './extract.mjs';
 import {
-  Refusal, runsRoot, canon, same, findDefaultTarget, initRun, loadRun, addSources, addReferences,
+  Refusal, runsRoot, canon, same, findDefaultTarget, initRun, loadRun, addSources, setReferences,
   markRebuild, closeRun, claim, claimAge, release, writeCheckFile, stamps, denials,
 } from './run.mjs';
 import {nextStep, stuck, writePacket, readyForJudge, writtenAlternatives} from './steps.mjs';
@@ -127,8 +127,8 @@ function extractCommand(args) {
   }
   if (texts.brief.trim() === '') throw new Refusal('the brief would be empty');
 
-  addSources(run, sides.brief.map(s => s.file));
-  addReferences(run, references);
+  addSources(run, [...sides.brief, ...sides.original].map(s => s.file));
+  setReferences(run, references);
   fs.writeFileSync(inRun(run, 'brief.md'), texts.brief);
   if (sides.original.length > 0) fs.writeFileSync(inRun(run, 'original.md'), texts.original);
   // A plan's original comes from outline, which must follow whatever was just selected.
