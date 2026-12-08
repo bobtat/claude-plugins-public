@@ -180,6 +180,10 @@ export function initRun({target, cwd, alternatives, root = runsRoot(), now = new
     throw new Refusal('--alternatives takes a whole number from 1 to 4');
   }
   const superpowers = parent(parent(t));
+  // The folder above specs or plans is excluded whole, so one that holds the repository would hide all the code.
+  if (isInside(repo, superpowers)) {
+    throw new Refusal(`${t} is in a ${base(parent(t))} folder at the top of the repository, which would put the whole repository out of the blind agents' reach; keep it in a folder of its own, such as docs/superpowers/${base(parent(t))}`);
+  }
   const stampName = now.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
   const dir = slashes(path.join(canon(root), `${stampName}-${crypto.randomBytes(3).toString('hex')}`));
 

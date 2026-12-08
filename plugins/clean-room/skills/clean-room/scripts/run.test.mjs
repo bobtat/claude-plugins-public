@@ -218,3 +218,8 @@ test('superpowers\' working folder .superpowers is excluded at any depth, and li
   fs.rmSync(path.join(repo, '.superpowers'), {recursive: true}); const later = {...run, excluded: []};
   assert.ok(isExcluded(later, path.join(repo, '.superpowers/sdd/plan/task-1-brief.md')));      // made after init: still out of bounds
 });
+test('a specs or plans folder at the top of the repository is refused: it would exclude the whole repository', () => {
+  const repo = tmp(); fs.mkdirSync(path.join(repo, '.git')); fs.mkdirSync(path.join(repo, 'specs'));
+  const spec = path.join(repo, 'specs', 'x.md'); fs.writeFileSync(spec, '# x\n');
+  assert.throws(() => initRun({target: spec, cwd: repo, root: path.join(tmp(), 'runs')}), /top of the repository/);
+});
