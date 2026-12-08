@@ -104,11 +104,19 @@ function extractCommand(args) {
       const side = args[i].slice(2);
       const {file, doc} = loadDoc(need(args[++i], `the file after --${side}`));
       sides[side].push({file, doc, ranges: rangesOf(file, doc, need(args[++i], `the line ranges after ${file}`))});
-    } else if (args[i] === '--reference') references.push(loadDoc(need(args[++i], 'the file after --reference')).file);
+    } else if (args[i] === '--reference') references.push(canon(need(args[++i], 'the file after --reference')));
     else throw new UsageError(`unexpected argument ${args[i]}`);
   }
   if (sides.brief.length === 0) throw new UsageError('extract needs at least one --brief');
   if (run.kind === 'design' && sides.original.length === 0) throw new Refusal('a design check needs --original: the lines that hold the chosen approach');
+  // A reference is readable in full by the blind agents, so it must not be a way to hand them the document.
+  for (const file of references) {
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw new Refusal(`${file} does not exist`);
+    if (/\.(md|markdown|mdx)$/i.test(file)) throw new Refusal(`${file}: a reference is a file that is not Markdown, such as a mockup or data; give Markdown as --brief lines`);
+    if ([run.target, ...sides.brief.map(s => s.file), ...sides.original.map(s => s.file)].some(used => same(used, file))) {
+      throw new Refusal(`${file}: a reference cannot be a file the check takes its brief or original from`);
+    }
+  }
   const selection = side => sides[side].map(({file, ranges}) => ({file, ranges}));
   let texts;
   try {

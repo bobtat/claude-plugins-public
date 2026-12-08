@@ -34,6 +34,16 @@ export function canon(p, relativeTo) {
   // A network-style path to a local file never resolves to its drive-letter form,
   // so it could not be compared with an excluded path.
   if (/^[\\/]{2}/.test(given)) throw new Refusal(`network or device path: ${given}`);
+  // Paths are written into task files and the record, one to a line, so a line break in one could pass for a line of its own.
+  if (/[\x00-\x1f\x7f]/.test(given)) throw new Refusal('a path with a control character');
+  if (process.platform === 'win32') {
+    // Windows opens "x.md::$DATA" as x.md, and some programs open "x.md." as x.md; neither spelling compares equal to it.
+    const afterDrive = given.replace(/^[A-Za-z]:/, '');
+    if (afterDrive.includes(':')) throw new Refusal(`a path with a stream or device name: ${given}`);
+    if (afterDrive.split(/[\\/]/).some(part => part !== '.' && part !== '..' && /[. ]$/.test(part))) {
+      throw new Refusal(`a path segment that ends in a dot or a space: ${given}`);
+    }
+  }
   let existing = path.resolve(relativeTo ?? process.cwd(), given);
   const rest = [];
   for (;;) {
@@ -120,18 +130,27 @@ export function findDefaultTarget(cwd) {
   return newest === null ? null : canon(newest.file);
 }
 
-/** Every directory under the repo whose path ends docs/superpowers. */
-export function findSuperpowersFolders(repo) {
+/**
+ * Every directory under the repo whose path ends docs/superpowers, and every .git or .claude
+ * directory below the root. The path rules exclude all of these by name anyway; they are listed
+ * so that a search starting above one can be refused.
+ */
+export function findExcludedFolders(repo) {
   const found = [];
   const walk = dir => {
     let entries;
     try { entries = fs.readdirSync(dir, {withFileTypes: true}); } catch { return; }
     for (const entry of entries) {
       // isDirectory() is false for a link, which also keeps the walk out of loops.
-      if (!entry.isDirectory() || ['.git', '.claude', 'node_modules'].includes(entry.name)) continue;
+      if (!entry.isDirectory() || entry.name === 'node_modules') continue;
+      const name = entry.name.toLowerCase();
       const full = path.join(dir, entry.name);
-      if (entry.name.toLowerCase() === 'superpowers' && path.basename(dir).toLowerCase() === 'docs') found.push(canon(full));
-      else walk(full);
+      const excluded = name === '.git' || name === '.claude' || (name === 'superpowers' && path.basename(dir).toLowerCase() === 'docs');
+      if (!excluded) { walk(full); continue; }
+      // The root's own .git and .claude are always listed by the caller.
+      if (dir === repo && name !== 'superpowers') continue;
+      // A name canon refuses cannot go into a task file; the path rules still exclude it.
+      try { found.push(canon(full)); } catch { /* left out of the list */ }
     }
   };
   walk(repo);
@@ -165,7 +184,7 @@ export function initRun({target, cwd, alternatives, root = runsRoot(), now = new
   const run = {
     version: 1, dir, created: now.toISOString(), repo, target: t, kind,
     alternatives: alternatives ?? (kind === 'design' ? 2 : 1),
-    excluded: [...new Set([superpowers, ...findSuperpowersFolders(repo), canon(path.join(repo, '.git')), canon(path.join(repo, '.claude'))])],
+    excluded: [...new Set([superpowers, ...findExcludedFolders(repo), canon(path.join(repo, '.git')), canon(path.join(repo, '.claude'))])],
     references: [], checksDir: superpowers + '/checks', state: 'open', previous: null, replay: null, checkFile: null,
   };
 

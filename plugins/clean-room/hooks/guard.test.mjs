@@ -200,3 +200,11 @@ test('two hooks that both decided to let a spawn through: only the one that take
   assert.equal(settle(read, e.run, stamp).action, 'allow'); assert.equal(settle(read, e.run, stamp).action, 'allow');
   assert.deepEqual(settle({action: 'pass'}, e.run, stamp), {action: 'pass'});
 });
+test('a denial line keeps its four fields whatever the path holds', () => {
+  const e = setup(); e.spawned('alternative-1');
+  const input = {agent_type: 'clean-room:blind-designer', tool_name: 'Read', tool_input: {file_path: 'a\tb\u001b[31m\nc'}, cwd: e.repo};
+  const r = spawnSync(process.execPath, [guardPath], {input: JSON.stringify(input), encoding: 'utf8', env: {...process.env, CLEAN_ROOM_RUNS: e.root}});
+  assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny');
+  const line = denials(e.run).at(-1);
+  assert.equal(line.split('\t').length, 4); assert.doesNotMatch(line, /\u001b/);
+});

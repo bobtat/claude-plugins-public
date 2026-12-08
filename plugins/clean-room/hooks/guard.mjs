@@ -28,7 +28,9 @@ if (input !== null && (String(input.agent_type ?? '').startsWith(OURS) || spawne
     result = settle(decide(input, run, root), run, lib.stamp);
     if (result.action === 'deny' && run !== null) {
       const subject = input.tool_input?.file_path ?? input.tool_input?.path ?? input.tool_input?.prompt ?? input.tool_input?.pattern ?? '';
-      lib.logDenial(run, [new Date().toISOString(), input.agent_type ?? 'session', input.tool_name, String(subject).slice(0, 200)].join('\t'));
+      // The line goes into the record, tab-separated, so nothing in it may add a field or a line.
+      const field = value => String(value).replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 200);
+      lib.logDenial(run, [new Date().toISOString(), field(input.agent_type ?? 'session'), field(input.tool_name), field(subject)].join('\t'));
     }
   } catch (e) {
     result = {action: 'deny', reason: `guard failed: ${e.message}`};
