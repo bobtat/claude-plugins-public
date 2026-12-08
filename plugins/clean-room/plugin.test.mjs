@@ -118,3 +118,7 @@ test('the skill asks the person before spending the rebuild when it has no new l
   assert.match(rebuild, /rebuild with the same lines[^\n]*close/i);
   assert.match(rebuild, /do not add[^\n]*brief/i);
 });
+test('the judge takes a test that an outline names without describing as present, and the README says tests are not compared', () => {
+  assert.match(agents[2][1], /outline[^\n]*leaves out its steps[^\n]*take the test as present[^\n]*not count/i);
+  assert.match(read('README.md'), /does not compare the tests of a plan/i);
+});
