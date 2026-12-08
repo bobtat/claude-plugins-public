@@ -111,3 +111,10 @@ test('every prompt keeps the git status and memory index the session shows out o
   }
   assert.match(read('README.md'), /memory index and git status[^\n]*not a reason to void/i);
 });
+test('the skill asks the person before spending the rebuild when it has no new line to add', () => {
+  const s = read('skills/clean-room/SKILL.md');
+  const rebuild = s.slice(s.indexOf('- `rebuild`:'), s.indexOf('- Every other outcome is final'));
+  assert.match(rebuild, /no line you left out[^\n]*ask the person/i);
+  assert.match(rebuild, /rebuild with the same lines[^\n]*close/i);
+  assert.match(rebuild, /do not add[^\n]*brief/i);
+});

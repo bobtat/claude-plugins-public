@@ -109,7 +109,9 @@ If `next` refuses with any other message ending `run record --failed`, run `reco
 
 Run `record <run>` and read `outcome`.
 
-- `rebuild`: run `init <target> --rebuild <run>`, read the `problems` that `record` printed, choose the ranges again with them in mind (a need the brief never stated may be in a line you left out; a prescribed mechanism may be a line that belongs to the original), and repeat the sections Step 2 to Step 4 once with the new run. The script allows one rebuild.
+- `rebuild`: read the `problems` that `record` printed, and look again at the lines you left out. A need the brief never stated may be in one of them; a prescribed mechanism may be a line that belongs to the original.
+  - If a different choice of lines would answer a problem, run `init <target> --rebuild <run>`, choose the ranges again with the problems in mind, and repeat the sections Step 2 to Step 4 once with the new run. The script allows one rebuild.
+  - If no line you left out would answer any of them, ask the person before spending the rebuild, and give them the problems as printed. Offer two choices: rebuild with the same lines, which will probably end `brief-insufficient`, or `close <run>` so that they can settle the gap in the document and check it afresh. Do not add a requirement to the brief yourself: the brief holds lines of the document and nothing else.
 - Every other outcome is final. Do not start another check to get a different one.
 
 ## Step 5: The author's note
