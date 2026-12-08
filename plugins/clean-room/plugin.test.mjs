@@ -90,6 +90,9 @@ test('no prompt says a listing from the repository root is allowed, and each poi
 test('every prompt tells the agent not to call an advisor it is offered', () => {
   for (const [name, text] of agents) assert.match(text, /`advisor`[^\n]*Do not call it/, name);
 });
+test('the judge takes a decision the brief records as settled for every approach', () => {
+  assert.match(agents[2][1], /decisions? (already made|the brief records)[\s\S]{0,300}silen(t|ce)[\s\S]{0,200}not (a miss|a fault|rejected)/i);
+});
 test('the README no longer says file names are visible, and says where a listing may start', () => {
   const r = read('README.md');
   assert.doesNotMatch(r, /File names are visible/);
