@@ -67,3 +67,9 @@ test('a Files block that starts after a blank line is still taken whole', () => 
 test('a plan with no tasks is returned whole and says so', () => {
   assert.deepEqual(outline(parseDoc('# P\n\nprose\n'), []), {text: '# P\n\nprose\n', hasTasks: false});
 });
+test('a Files line with its content beside it does not bring the task\'s steps into the outline', () => {
+  const p = parseDoc('# P\n\n### Task 1: a\n\n**Files:** a.mjs, a.test.mjs\n\n- [ ] Step 1: write tests that check the header row\n\n**Interfaces:**\n\n- `a()` returns rows\n\n- [ ] Step 2: more\n');
+  const {text} = outline(p, []);
+  assert.match(text, /\*\*Files:\*\* a\.mjs, a\.test\.mjs/); assert.match(text, /`a\(\)` returns rows/);
+  assert.doesNotMatch(text, /Step 1|Step 2/);
+});
