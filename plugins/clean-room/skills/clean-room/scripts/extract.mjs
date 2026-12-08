@@ -115,7 +115,8 @@ export function outline(doc, skip) {
     for (let n = task.line + 1; n <= end; n++) {
       if (inFence(n) || !/^\*\*(Files|Interfaces):\*\*/.test(doc.raw[n - 1])) continue;
       let last = n + 1;
-      while (last <= end && isBlank(doc.raw[last - 1])) last++;
+      // With its content beside it the marker's paragraph ends at the next blank line, and what follows is the task's steps.
+      if (/^\*\*(Files|Interfaces):\*\*\s*$/.test(doc.raw[n - 1])) while (last <= end && isBlank(doc.raw[last - 1])) last++;
       while (last <= end && !isBlank(doc.raw[last - 1])) last++;
       groups.push(span(n, last - 1));
       n = last - 1;
