@@ -49,7 +49,7 @@ The script decides the outcome from the files of the run. The session that runs 
 | `brief-insufficient` | Nothing in the document states what is wanted, or a material problem remained after the rebuild. |
 | `void` | Isolation could not be shown: the guard left no stamp for an agent, or an agent reported seeing an excluded path. |
 | `failed` | An agent wrote nothing, or wrote output without its required sections. |
-| `abandoned` | The check was closed by command after a judge had written, in this run or in the run before a rebuild. The record keeps the judgement, under a heading that says it was not recorded as a verdict. |
+| `abandoned` | The check was closed by command after a judge had written, in this run or in the run before a rebuild. The record keeps the closed run's judgement, when it has one, under a heading that says it was not recorded as a verdict; for a rebuilt check it also keeps the first run's line ranges, brief problems and alternatives. |
 
 ## The Record
 
