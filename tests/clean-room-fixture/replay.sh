@@ -10,10 +10,12 @@
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(cd "$HERE/../.." && pwd)"
 [ $# -eq 3 ] || [ $# -eq 5 ] || { echo "usage: replay.sh <fixture copy> <closed run> <order> [<original file> <alternative-1 file>]" >&2; exit 2; }
-WORK="$(cd "$1" && pwd)"; FROM="$2"; ORDER="$3"
+WORK="$(cd "$1" && pwd)"; ORDER="$3"
 # The prompt below carries these paths as text, where the shell does not translate them for Windows programs.
 native() { node -p 'require("path").resolve(process.argv[1]).split(require("path").sep).join("/")' "$1"; }
 SCRIPT="$(native "$REPO/plugins/clean-room/skills/clean-room/scripts/cleanroom.mjs")"
+# Made absolute here, before the change of directory below, so the closed run may be given as a relative path.
+FROM="$(native "$2")"
 if [ $# -eq 5 ]; then ORIGINAL="$(native "$4")"; ALTERNATIVE="$(native "$5")"; fi
 unset CLEAN_ROOM_RUNS
 cd "$WORK"
