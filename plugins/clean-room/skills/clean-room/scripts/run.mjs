@@ -168,6 +168,44 @@ export function findExcludedFolders(repo) {
   return found.sort();
 }
 
+const MAX_LISTED_FILES = 60;
+
+/**
+ * Where a clean-room agent may start a listing or a search: every folder that holds nothing
+ * excluded, and the files that sit beside such folders. Reads the tree only along the paths
+ * that lead to something excluded.
+ * @returns {{folders: string[], files: string[], more: number}} more counts the files left out of the list
+ */
+export function listable(run) {
+  // Every path here is already canonical, so they are compared as text: asking the file system
+  // for each pair took 40 seconds on a repository of 200 packages.
+  const repo = key(run.repo);
+  const excluded = run.excluded.map(e => key(e));
+  const isOut = k => excluded.some(e => k === e || k.startsWith(e + '/')) || hasExcludedSegment(k.slice(repo.length + 1));
+  const holdsExcluded = k => excluded.some(e => e.startsWith(k + '/'));
+  const folders = [];
+  const files = [];
+  const walk = dir => {
+    let entries;
+    try { entries = fs.readdirSync(dir, {withFileTypes: true}); } catch { return; }
+    for (const entry of entries) {
+      // Both are false for a link, whose target could be anywhere.
+      if (!entry.isDirectory() && !entry.isFile()) continue;
+      let full;
+      // A name canon refuses would be a line of its own in the task file.
+      try { full = canon(path.join(dir, entry.name)); } catch { continue; }
+      const k = key(full);
+      if (isOut(k)) continue;
+      if (entry.isFile()) files.push(full);
+      else if (holdsExcluded(k)) walk(full);
+      else folders.push(full);
+    }
+  };
+  walk(run.repo);
+  files.sort();
+  return {folders: folders.sort(), files: files.slice(0, MAX_LISTED_FILES), more: Math.max(0, files.length - MAX_LISTED_FILES)};
+}
+
 const lockFile = (root, repo) =>
   path.join(root, 'open', crypto.createHash('sha256').update(key(canon(repo))).digest('hex').slice(0, 16) + '.json');
 

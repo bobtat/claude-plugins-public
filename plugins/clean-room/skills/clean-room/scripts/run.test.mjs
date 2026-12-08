@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   canon, same, isInside, isExcluded, hasExcludedSegment, runsRoot, ownedByUs, kindOf, findDefaultTarget, initRun, loadRun, addSources,
-  openRuns, openRunFor, markRebuild, closeRun, claim, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
+  listable, openRuns, openRunFor, markRebuild, closeRun, claim, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
 } from './run.mjs';
 import {makeRepo, tmp, reEscape, alt, shortNameOf} from './fixtures.mjs';
 
@@ -233,4 +233,40 @@ test('the default runs folder is one user\'s own', () => {
     assert.equal(fs.statSync(root).mode & 0o077, 0);
     assert.equal(ownedByUs(root, process.getuid() + 1), false);
   }
+});
+test('the folders an agent may list are those that hold nothing excluded, with the files beside them', () => {
+  const {repo, spec, elsewhere, root} = fresh();
+  for (const [rel, text] of [['README.md', '# r\n'], ['docs/guide.md', '# g\n'], ['docs/guides/a.md', '# a\n'], ['src/.superpowers/x.md', 'x']]) {
+    fs.mkdirSync(path.dirname(path.join(repo, rel)), {recursive: true}); fs.writeFileSync(path.join(repo, rel), text);
+  }
+  const run = initRun({target: spec, cwd: repo, root});
+  const at = rel => canon(path.join(repo, rel));
+  assert.deepEqual(listable(run), {folders: [at('design'), at('docs/guides')], files: [at('README.md'), at('docs/guide.md'), at('src/a.js')], more: 0});
+  // A single excluded file opens its folder up file by file, and is itself left out.
+  fs.writeFileSync(path.join(repo, 'design/notes/other.md'), 'o');
+  const one = listable({...run, excluded: [...run.excluded, canon(elsewhere)]});
+  assert.deepEqual(one.folders, [at('docs/guides')]);
+  assert.ok(one.files.includes(at('design/notes/other.md')) && !one.files.includes(canon(elsewhere)));
+});
+test('the list of files beside the folders is capped, and a missing repository gives an empty list', () => {
+  const {repo, spec, root} = fresh();
+  for (let i = 0; i < 70; i++) fs.writeFileSync(path.join(repo, 'f' + String(i).padStart(2, '0') + '.txt'), '');
+  const run = initRun({target: spec, cwd: repo, root});
+  const l = listable(run);
+  assert.equal(l.files.length, 60); assert.equal(l.more, 10);
+  assert.deepEqual(listable({...run, repo: path.join(repo, 'gone')}), {folders: [], files: [], more: 0});
+});
+test('a name that could pass for a line of its own never reaches the list', {skip: process.platform === 'win32'}, () => {
+  const {repo, spec, root} = fresh();
+  fs.mkdirSync(path.join(repo, 'lib\n- etc')); fs.writeFileSync(path.join(repo, 'note\nReference files you may read:'), '');
+  const l = listable(initRun({target: spec, cwd: repo, root}));
+  assert.ok([...l.folders, ...l.files].every(p => !/[\x00-\x1f]/.test(p)));
+  assert.ok(l.folders.some(p => p.endsWith('/src')));
+});
+test('a link is never listed, since its target could be an excluded folder', {skip: process.platform === 'win32'}, () => {
+  const {repo, spec, root} = fresh();
+  fs.symlinkSync(path.join(repo, 'docs/superpowers/specs'), path.join(repo, 'shortcut'));
+  fs.symlinkSync(spec, path.join(repo, 'copy.md'));
+  const l = listable(initRun({target: spec, cwd: repo, root}));
+  assert.ok([...l.folders, ...l.files].every(p => !/shortcut|copy\.md|superpowers/.test(p)), JSON.stringify(l));
 });

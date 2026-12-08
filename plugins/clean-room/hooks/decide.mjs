@@ -10,6 +10,9 @@ const PASS = {action: 'pass'};
 // A model, an isolation mode or anything else the session sets would make the agent differ from the one the record describes.
 const SPAWN_FIELDS = ['prompt', 'subagent_type', 'description', 'run_in_background'];
 
+// The excluded path, or the runs folder, that a walk down from this place would reach.
+const covers = (run, root, from) => run.excluded.find(e => isInside(e, from)) ?? (isInside(root, from) ? root : undefined);
+
 /**
  * The rules that depend on the path alone: what no clean-room agent may read
  * or search, whatever its turn. A refusal reason, or null.
@@ -27,10 +30,11 @@ export function pathVerdict(run, root, tool, input, cwd) {
   if (why !== null) return `${from} is out of bounds (${why})`;
   if (tool === 'Grep') {
     // A search returns lines, so it must not start above anything excluded.
-    const covered = run.excluded.find(e => isInside(e, from)) ?? (isInside(root, from) ? root : undefined);
+    const covered = covers(run, root, from);
     return covered === undefined ? null : `this search would cover ${covered}; search a directory that does not contain it`;
   }
-  // Glob returns names only, so it may start above an excluded folder, but its pattern may not reach into one.
+  // A listing starts where the pattern's fixed leading folders end. From there a wildcard reaches any depth,
+  // and a name alone is enough for an agent to report it as seen, which voids the check.
   const pattern = String(input.pattern ?? '');
   const segments = pattern.split(/[\\/]/);
   if (segments.includes('..')) return 'a pattern may not contain ..';
@@ -39,12 +43,11 @@ export function pathVerdict(run, root, tool, input, cwd) {
     if (/[*?[\]{}]/.test(segment)) break;
     literal.push(segment);
   }
-  if (literal.length > 0) {
-    const reach = canon(literal.join('/'), from);
-    const reachWhy = excludedBy(run, reach);
-    if (reachWhy !== null) return `${reach} is out of bounds (${reachWhy})`;
-  }
-  return null;
+  const start = literal.length > 0 ? canon(literal.join('/'), from) : from;
+  const startWhy = excludedBy(run, start);
+  if (startWhy !== null) return `${start} is out of bounds (${startWhy})`;
+  const shown = covers(run, root, start);
+  return shown === undefined ? null : `a listing from ${start} would show names under ${shown}; list one of the folders the task file names`;
 }
 
 // A spawn of one of this plugin's agents, by anyone: only the script's own prompt, in order, once.
