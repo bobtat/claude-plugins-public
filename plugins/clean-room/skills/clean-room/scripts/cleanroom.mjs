@@ -27,6 +27,22 @@ class UsageError extends Error {}
 const print = value => process.stdout.write(typeof value === 'string' ? value : JSON.stringify(value) + '\n');
 const readText = file => fs.readFileSync(file, 'utf8');
 const inRun = (run, name) => path.join(run.dir, name);
+
+// Read as UTF-8 whatever it is, a UTF-16 file reaches the brief as letters with NUL between them and no heading found,
+// and a Windows-1252 one with its accented letters replaced.
+function readDocument(file) {
+  const bytes = fs.readFileSync(file);
+  if ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff)) throw new Refusal(`${file} is UTF-16; save it as UTF-8 and start again`);
+  let text;
+  try {
+    text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
+  } catch {
+    throw new Refusal(`${file} is not UTF-8; save it as UTF-8 and start again`);
+  }
+  if (text.includes('\0')) throw new Refusal(`${file} holds NUL characters, as a UTF-16 file does; save it as UTF-8 and start again`);
+  return text;
+}
+
 const has = (run, name) => fs.existsSync(inRun(run, name));
 const EMPTY_SELECTION = {brief: [], original: [], references: [], outline: null};
 const readSelection = run => (has(run, 'selection.json') ? JSON.parse(readText(inRun(run, 'selection.json'))) : EMPTY_SELECTION);
@@ -51,7 +67,7 @@ function notStarted(run) {
 function loadDoc(file) {
   const c = canon(file);
   if (!fs.existsSync(c) || !fs.statSync(c).isFile()) throw new Refusal(`${c} does not exist`);
-  return {file: c, doc: parseDoc(readText(c))};
+  return {file: c, doc: parseDoc(readDocument(c))};
 }
 
 function rangesOf(file, doc, spec) {
@@ -82,7 +98,7 @@ function init(args) {
   const run = initRun({target, ...options});
   let specLine = null;
   if (run.kind === 'plan') {
-    const line = parseDoc(readText(run.target)).raw.map(l => /^\*\*Spec:\*\*\s*(.*?)\s*$/.exec(l)).find(Boolean);
+    const line = parseDoc(readDocument(run.target)).raw.map(l => /^\*\*Spec:\*\*\s*(.*?)\s*$/.exec(l)).find(Boolean);
     specLine = line ? line[1] : null;
   }
   print({run: run.dir, target: run.target, kind: run.kind, alternatives: run.alternatives, excluded: run.excluded, specLine});
