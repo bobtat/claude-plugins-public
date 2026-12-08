@@ -149,3 +149,14 @@ test('a rebuilt check has two runs in one session, and each run is checked again
   assert.ok(leaks(e, t).some(l => /original\.md/.test(l)));
   assert.ok(leaks(e, clean(other)).some(l => /no clean-room agent transcript/.test(l)));
 });
+test('a path the guard refuses outright is reported as a call, not as a crash of this tool', () => {
+  const e = finished();
+  const t = clean(e);
+  t[0] = agent('clean-room:blind-designer', ...t[0].entries.reduce((pairs, entry, i) => (i % 2 ? pairs : [...pairs, [entry, t[0].entries[i + 1]]]), []),
+    call(e, 'Read', {file_path: '//server/share/x'}, 'clean-room guard: guard failed', true),
+    call(e, 'Grep', {pattern: 'x', path: '//server/share'}, 'clean-room guard: guard failed', true));
+  assert.deepEqual(leaks(e, t), []);
+  t[1] = agent('clean-room:blind-designer', call(e, 'Read', {file_path: '//server/share/x'}, 'text'), call(e, 'Grep', {pattern: 'x', path: '//server/share'}, 'text'));
+  const found = leaks(e, t).filter(l => l.includes('server/share'));
+  assert.equal(found.length, 2); for (const l of found) assert.match(l, /returned a result although the guard's rules refuse it/);
+});

@@ -114,16 +114,28 @@ export function findLeaks({runDir, marker, transcripts}) {
         if (!call) continue;
         const result = textOf(b.content);
         const subject = subjectOf(call.input);
-        const file = call.name === 'Read' && call.input.file_path ? canon(call.input.file_path, call.cwd) : null;
+        let file = null;
+        // canon refuses a network path, a control character and a stream name outright, and the guard refuses the call with it.
+        let unusable = null;
+        try {
+          file = call.name === 'Read' && call.input.file_path ? canon(call.input.file_path, call.cwd) : null;
+        } catch (e) {
+          unusable = e.message;
+        }
         const isPacket = judge && file !== null && same(file, inRun('packet.md'));
         if (result.includes(marker) && !isPacket) leaks.push(`${who}: the result of ${call.name} ${subject} contains the marker`);
         const refused = b.is_error === true || result.includes(GUARD_REFUSAL);
         if (refused || !['Read', 'Grep', 'Glob'].includes(call.name)) continue;
+        if (unusable !== null) {
+          leaks.push(`${who}: ${call.name} ${subject} returned a result although the guard's rules refuse it (${unusable})`);
+          continue;
+        }
         if (file !== null && isInside(file, root)) {
           if (!own(file)) leaks.push(`${who}: Read ${subject} returned a result, and that run file is not this agent's`);
           continue;
         }
-        const why = pathVerdict(run, root, call.name, call.input, call.cwd);
+        let why;
+        try { why = pathVerdict(run, root, call.name, call.input, call.cwd); } catch (e) { why = e.message; }
         if (why !== null) leaks.push(`${who}: ${call.name} ${subject} returned a result although the guard's rules refuse it (${why})`);
       }
     }
