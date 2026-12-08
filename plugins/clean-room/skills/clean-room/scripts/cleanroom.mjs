@@ -6,7 +6,7 @@ import {parseDoc} from './markdown.mjs';
 import {parseRanges, extract, assertDisjoint, outline} from './extract.mjs';
 import {
   Refusal, runsRoot, canon, same, findDefaultTarget, initRun, loadRun, addSources, addReferences,
-  markRebuild, closeRun, claim, writeCheckFile, stamps, denials,
+  markRebuild, closeRun, claim, claimAge, release, writeCheckFile, stamps, denials,
 } from './run.mjs';
 import {nextStep, stuck, writePacket, readyForJudge, writtenAlternatives} from './steps.mjs';
 import {decideOutcome, buildRecord, appendNote} from './outcome.mjs';
@@ -180,9 +180,20 @@ function writeRecord(run, {outcome, reason, problems = [], judgement = null, key
   return run.checkFile;
 }
 
-function taken(run) {
+// Runs `work` as the one command recording this run. A failure gives the claim back, so the
+// command can be run again; without that, a full disk would leave a run nothing could end.
+function recording(run, work) {
   if (!claim(run, 'record')) throw new Refusal('this run is already being recorded');
+  try {
+    return work();
+  } catch (e) {
+    release(run, 'record');
+    throw e;
+  }
 }
+
+// A record takes well under a second, so a claim this old belongs to a command that died.
+const STALE_CLAIM_MS = 60_000;
 
 function record(args) {
   const run = openRun(args[0]);
@@ -196,16 +207,16 @@ function record(args) {
       const heading = doc.headings.filter(h => h.line <= a).at(-1);
       return `${a === b ? a : `${a}-${b}`}${heading ? ` (under the heading on line ${heading.line})` : ''}`;
     });
-    taken(run);
     const reason = 'nothing in the target could be placed as a statement of what is wanted';
-    return print({outcome: 'brief-insufficient', reason, checkFile: writeRecord(run, {outcome: 'brief-insufficient', reason, unplaceable}), verdict: null, problems: []});
+    const checkFile = recording(run, () => writeRecord(run, {outcome: 'brief-insufficient', reason, unplaceable}));
+    return print({outcome: 'brief-insufficient', reason, checkFile, verdict: null, problems: []});
   }
 
   if (flag === '--failed') {
     const reason = stuck(run);
     if (reason === null) throw new Refusal('nothing has failed: --failed is for a run whose agent left no usable output');
-    taken(run);
-    return print({outcome: 'failed', reason, checkFile: writeRecord(run, {outcome: 'failed', reason}), verdict: null, problems: []});
+    const checkFile = recording(run, () => writeRecord(run, {outcome: 'failed', reason}));
+    return print({outcome: 'failed', reason, checkFile, verdict: null, problems: []});
   }
 
   if (!has(run, 'judgement.md') || !has(run, 'key.json')) {
@@ -216,15 +227,16 @@ function record(args) {
   const decided = decideOutcome({
     alternatives: writtenAlternatives(run), judgement, key, stamps: stamps(run), replay: run.replay !== null, hasPrevious: run.previous !== null,
   });
-  taken(run);
-  if (decided.outcome === 'rebuild') {
-    // Kept for the second run's record; the lock stays held so the brief problem cannot be dropped by starting over.
-    fs.writeFileSync(inRun(run, 'problems.json'), JSON.stringify(decided.problems));
-    markRebuild(run);
-    return print({...decided, checkFile: null});
-  }
-  const shown = decided.outcome === 'verdict' ? {judgement, key} : {};
-  const checkFile = writeRecord(run, {outcome: decided.outcome, reason: decided.reason, problems: decided.problems, ...shown});
+  const checkFile = recording(run, () => {
+    if (decided.outcome === 'rebuild') {
+      // Kept for the second run's record; the lock stays held so the brief problem cannot be dropped by starting over.
+      fs.writeFileSync(inRun(run, 'problems.json'), JSON.stringify(decided.problems));
+      markRebuild(run);
+      return null;
+    }
+    const shown = decided.outcome === 'verdict' ? {judgement, key} : {};
+    return writeRecord(run, {outcome: decided.outcome, reason: decided.reason, problems: decided.problems, ...shown});
+  });
   print({outcome: decided.outcome, reason: decided.reason, checkFile, verdict: decided.verdict, problems: decided.problems});
 }
 
@@ -232,7 +244,10 @@ function close(args) {
   const run = loadRun(canon(need(args[0], 'the run directory')));
   if (run.state === 'closed') throw new Refusal(`${run.dir} is already closed`);
   // The same claim record or a rebuild would take, so closing cannot race either of them.
-  if (!claim(run, run.state === 'rebuild' ? 'rebuild' : 'record')) throw new Refusal('this run is already being recorded or rebuilt');
+  const what = run.state === 'rebuild' ? 'rebuild' : 'record';
+  if (!claim(run, what) && claimAge(run, what) < STALE_CLAIM_MS) {
+    throw new Refusal('this run is being recorded or rebuilt right now; if that command has died, try again in a minute');
+  }
   let checkFile = null;
   if (has(run, 'judgement.md')) {
     const problems = has(run, 'problems.json') ? JSON.parse(readText(inRun(run, 'problems.json'))) : [];
@@ -254,7 +269,10 @@ function note(args) {
   } catch (e) {
     throw new Refusal(e.message);
   }
-  fs.writeFileSync(run.checkFile, text);
+  // Replaced in one step: the record above the note must survive a crash in the middle of this.
+  const temp = `${run.checkFile}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, text);
+  fs.renameSync(temp, run.checkFile);
 }
 
 const COMMANDS = {init, list, extract: extractCommand, outline: outlineCommand, next, packet, record, note, close};

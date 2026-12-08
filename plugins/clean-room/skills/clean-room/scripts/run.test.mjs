@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   canon, same, isInside, isExcluded, kindOf, findDefaultTarget, initRun, loadRun, addSources,
-  openRuns, openRunFor, markRebuild, closeRun, claim, writeCheckFile, stamp, hasStamp, logDenial, denials,
+  openRuns, openRunFor, markRebuild, closeRun, claim, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
 } from './run.mjs';
 import {makeRepo, tmp, reEscape, alt, shortNameOf} from './fixtures.mjs';
 
@@ -158,4 +158,24 @@ test('Windows: a drive-letter path, a short name and a network-style path', {ski
   assert.ok(same(canon(short), spec));
   assert.throws(() => canon('\\\\localhost\\C$' + spec.slice(2)), /network or device path/);
   assert.throws(() => canon('//localhost/C$/x'), /network or device path/);
+});
+test('a rebuild that fails gives its claim back', () => {
+  const {repo, spec, root} = fresh();
+  const first = initRun({target: spec, cwd: repo, root}); markRebuild(first);
+  const blocked = path.join(tmp(), 'a file'); fs.writeFileSync(blocked, '');
+  assert.throws(() => initRun({target: spec, cwd: repo, root: blocked, rebuild: first.dir}));
+  assert.equal(initRun({target: spec, cwd: repo, root, rebuild: first.dir}).previous, first.dir);
+});
+test('a lock left by a check that has ended is named, with what to do about it', () => {
+  const a = fresh();
+  const gone = initRun({target: a.spec, cwd: a.repo, root: a.root}); fs.rmSync(gone.dir, {recursive: true});
+  assert.throws(() => initRun({target: a.spec, cwd: a.repo, root: a.root}), /the lock .*open.*\.json is left over.*delete/);
+  const b = fresh();
+  const ended = initRun({target: b.spec, cwd: b.repo, root: b.root}); ended.state = 'closed'; saveRun(ended);
+  assert.throws(() => initRun({target: b.spec, cwd: b.repo, root: b.root}), /is left over.*delete/);
+});
+test('a claim can be given back, and its age is known', () => {
+  const {repo, spec, root} = fresh(); const run = initRun({target: spec, cwd: repo, root});
+  assert.ok(claim(run, 'record')); assert.ok(claimAge(run, 'record') < 5000); assert.equal(claim(run, 'record'), false);
+  release(run, 'record'); assert.ok(claim(run, 'record')); assert.equal(claimAge(run, 'nothing'), Infinity);
 });

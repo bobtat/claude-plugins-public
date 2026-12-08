@@ -187,30 +187,41 @@ export function initRun({target, cwd, alternatives, root = runsRoot(), now = new
     Object.assign(run, {replay: source.dir, checksDir: dir, alternatives: Math.max(copied.length, 1), excluded: source.excluded, references: source.references});
   }
 
-  // The run is written before the lock is taken, so a lock never points at a run that cannot be read.
-  fs.mkdirSync(dir, {recursive: true});
-  saveRun(run);
-  const lock = lockFile(root, repo);
-  fs.mkdirSync(path.dirname(lock), {recursive: true});
-  const content = JSON.stringify({run: dir});
   if (first !== null) {
-    const temp = `${lock}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, content);
-    fs.renameSync(temp, lock);
+    try {
+      fs.mkdirSync(dir, {recursive: true});
+      saveRun(run);
+      const lock = lockFile(root, repo);
+      const temp = `${lock}.${process.pid}.tmp`;
+      fs.writeFileSync(temp, JSON.stringify({run: dir}));
+      fs.renameSync(temp, lock);
+    } catch (e) {
+      // The first run keeps the lock and can be rebuilt again or closed.
+      release(first, 'rebuild');
+      throw e;
+    }
     first.state = 'closed';
     saveRun(first);
   } else {
+    // The run is written before the lock is taken, so a lock never points at a run that cannot be read.
+    fs.mkdirSync(dir, {recursive: true});
+    saveRun(run);
+    const lock = lockFile(root, repo);
+    fs.mkdirSync(path.dirname(lock), {recursive: true});
+    const content = JSON.stringify({run: dir});
     try {
       fs.writeFileSync(lock, content, {flag: 'wx'});
     } catch (e) {
       fs.rmSync(dir, {recursive: true, force: true});
       if (e.code !== 'EEXIST') throw e;
       const open = readLock(lock);
-      let started = '';
-      try { started = `, started ${loadRun(open).created}`; } catch { /* the message still names the run */ }
-      throw new Refusal(open
-        ? `a check is already open for this repo (run ${open}${started}); finish it, or end it with: close ${open}`
-        : `the lock ${slashes(lock)} cannot be read; delete it to close the check it was holding`);
+      let held = null;
+      try { held = loadRun(open); } catch { /* a run that is gone holds nothing */ }
+      // close cannot end a run that is gone or already closed, so the person is told what can.
+      if (held === null || held.state === 'closed') {
+        throw new Refusal(`the lock ${slashes(lock)} is left over from a check that has ended; delete that file to go on`);
+      }
+      throw new Refusal(`a check is already open for this repo (run ${open}, started ${held.created}); finish it, or end it with: close ${open}`);
     }
   }
   if (source !== null) {
@@ -302,6 +313,20 @@ export function claim(run, what) {
   } catch (e) {
     if (e.code === 'EEXIST') return false;
     throw e;
+  }
+}
+
+/** Gives a claim back, so the command that failed while holding it can be run again. */
+export function release(run, what) {
+  fs.rmSync(path.join(run.dir, `claimed-${what}`), {force: true});
+}
+
+/** Milliseconds since the claim was taken; Infinity when nobody holds it. */
+export function claimAge(run, what) {
+  try {
+    return Date.now() - fs.statSync(path.join(run.dir, `claimed-${what}`)).mtimeMs;
+  } catch {
+    return Infinity;
   }
 }
 
