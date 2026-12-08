@@ -102,6 +102,7 @@ test('the README says an advisor is not removed, and no longer that no other too
   const r = read('README.md');
   assert.doesNotMatch(r, /Not available to them/);
   assert.match(r, /An advisor is not removed/);
+  assert.match(r, /CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1/); assert.ok(r.includes('`/advisor off`'));
 });
 test('every prompt keeps the git status and memory index the session shows out of what the agent reports', () => {
   for (const [name, text] of agents) {

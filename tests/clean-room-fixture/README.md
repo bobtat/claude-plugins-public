@@ -18,7 +18,7 @@ Every script except `make-fixture.sh`, `runs.mjs` and `check-leak.mjs` starts he
 | `position.sh <copy> <closed run>` | Six trials over every rotation of the order | 6 |
 | `form.sh <copy> <closed run>` | Four trials of X against Y, prose against headings, both orders | 4 |
 
-Set `MODEL` to choose the session's model; the agents inherit it. `CLEAN_ROOM_RUNS` is unset by the scripts, so runs go to the default folder (`clean-room` in the system temporary folder, or `clean-room-<user id>` on Linux and macOS), where the hook looks too.
+Set `MODEL` to choose the session's model; the agents inherit it. On an account with an advisor model configured, the agents are offered the advisor too, and a call to it fails the leak check; setting `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` for the run is the documented way to keep it out. `CLEAN_ROOM_RUNS` is unset by the scripts, so runs go to the default folder (`clean-room` in the system temporary folder, or `clean-room-<user id>` on Linux and macOS), where the hook looks too.
 
 ## The markers
 
