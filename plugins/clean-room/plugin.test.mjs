@@ -37,3 +37,19 @@ test('every prompt names the task file lines the script writes for it', () => {
   for (const i of [0, 1]) for (const label of ['Brief:', 'Write your result to:', 'Repository root:', 'Approach already being developed:', 'Do not read or search these paths:', 'Reference files you may read:']) assert.ok(agents[i][1].includes(label), `${agents[i][0]}: ${label}`);
   for (const label of ['Packet:', 'Write your result to:', 'Repository root:', 'Do not read or search these paths:']) assert.ok(agents[2][1].includes(label), `judge: ${label}`);
 });
+
+test('the command loads the skill, passes its arguments, and has no editing tool', () => {
+  const c = read('commands/check.md');
+  assert.match(c, /clean-room:clean-room/); assert.match(c, /\$ARGUMENTS/); assert.match(c, /^allowed-tools: Agent, Bash, Read, Skill$/m);
+});
+test('the skill names every script command, every outcome, and no agent type to choose from', () => {
+  const s = read('skills/clean-room/SKILL.md');
+  for (const word of ['init', 'list', 'extract', 'outline', 'next', 'record', 'note', 'close', '--rebuild', '--failed', '--unplaceable', '--considered', '--corrections', 'verdict', 'void', 'failed', 'brief-insufficient', 'abandoned', 'rebuild', "this skill's base directory"]) assert.ok(s.includes(word), word);
+  assert.match(s.split('---')[1], /^name: clean-room$/m);
+  assert.doesNotMatch(s, /clean-room:(blind-designer|blind-planner|judge)/);
+  assert.ok(s.split('\n').length < 200, 'the skill stays under 200 lines');
+});
+test('the skill forbids the three things the guard cannot stop', () => {
+  const s = read('skills/clean-room/SKILL.md');
+  assert.match(s, /unchanged/); assert.match(s, /[Nn]ever message or resume/); assert.match(s, /[Nn]ever edit the spec, the plan or the check file/);
+});
