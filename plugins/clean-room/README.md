@@ -64,11 +64,11 @@ Three agents do the work: `blind-designer`, `blind-planner` and `judge`. A `PreT
 | Call | Allowed |
 | --- | --- |
 | Spawning one of them | Only with the one-line prompt exactly as the script printed it, with no model or other option set, for the task that is next, once, and not in the background |
-| `Read` | Its task file and brief (or packet), and the repository outside the excluded paths |
+| `Read` | Its task file and brief (or packet), the first approach's summary for a later designer, any reference file the check names, and the repository outside the excluded paths |
 | `Grep` | A directory that contains no excluded path |
 | `Glob` | The repository; not a pattern that reaches into an excluded path |
 | `Write` | Its one output file, once |
-| Anything else | Refused |
+| Any other tool | Not available to them: the three agents are defined with these four tools only |
 
 The excluded paths are the document's whole superpowers folder (specs, plans, checks and whatever else is there), every other `docs/superpowers` folder in the repository, every `.git`, `.claude` and `.superpowers` folder (the last is where superpowers keeps brainstorm screens, task briefs and review diffs), any other file the brief or the original was taken from, and everything outside the repository. The prompt is one line naming a task file, and the task file holds paths only, so the session has no place to add a hint.
 
