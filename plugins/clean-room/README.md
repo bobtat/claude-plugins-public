@@ -78,7 +78,7 @@ Every other agent and session passes straight through the guard. The hook still 
 
 ## Limits
 
-- **The memory index and git status reach the blind agents.** Claude Code gives every subagent the project's memory index and a git status with recent commit subjects. A memory entry or a commit subject that describes the design reaches them, and the plugin cannot remove it.
+- **The memory index and git status reach the blind agents.** Claude Code gives every subagent the project's memory index and a git status with recent commit subjects. A memory entry or a commit subject that describes the design reaches them, and so does the path of an uncommitted spec or plan in that status; the plugin cannot remove them. What the memory index and git status show is not a reason to void a check: the agents report only what their own calls returned.
 - **They keep `CLAUDE.md`,** on purpose: a design that ignores the project's rules is not a fair alternative.
 - **Blinding of the judge is best effort.** Labels are shuffled and the sections that would identify a blind agent are removed, but an approach can give away where it came from by its style or its level of detail.
 - **Listing is narrower than reading.** An agent cannot list or search from a folder that contains an excluded path, since even a file name from there would count as seen. It starts from the folders and files its task file names. Where excluded folders sit beside most of the code, a `.claude` folder in every package for instance, that list is long and exploring takes more calls. Files beside those folders are named up to sixty; the rest can still be read by path.

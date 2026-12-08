@@ -75,7 +75,7 @@ Write one file, the one the task file names, with `Write`, once. Use exactly the
 - **Feasibility:** anything in any approach that the code or the brief's facts contradict, with a file reference. `none` if nothing.
 - **Brief problems:** the single word `none`, or a list in which every item starts `- material:` or `- minor:`. Nothing else may start a line in this section; continue an item on indented lines.
 - **Verdict:** the first line is exactly one approach's label, or `no material difference`, or `combine`, with nothing else on that line. Then one sentence of reasoning tied to the requirements; for `combine`, also the elements to take from each approach.
-- **Excluded paths seen:** the single word `none`, or a list of anything you saw that came from a path the task file excludes, with what you saw. Report it even if it was by accident and even if you did not use it.
+- **Excluded paths seen:** the single word `none`, or a list of anything a call of yours returned from a path the task file excludes, with what you saw. Report it even if it was by accident and even if you did not use it. What your session shows you before you start, such as a git status or a memory index, is not yours to report even when it names an out-of-bounds path: the check's record already says that it reaches you.
 
 `no material difference` is an ordinary answer, not a failure to decide. Give it when the approaches serve the requirements equally well, and do not pick one to seem decisive.
 

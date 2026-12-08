@@ -103,3 +103,10 @@ test('the README says an advisor is not removed, and no longer that no other too
   assert.doesNotMatch(r, /Not available to them/);
   assert.match(r, /An advisor is not removed/);
 });
+test('every prompt keeps the git status and memory index the session shows out of what the agent reports', () => {
+  for (const [name, text] of agents) {
+    assert.match(text, /\*\*Excluded paths seen:\*\*[^\n]*a call of yours returned/, name);
+    assert.match(text, /\*\*Excluded paths seen:\*\*[^\n]*git status[^\n]*memory index[^\n]*not[^\n]*report/, name);
+  }
+  assert.match(read('README.md'), /memory index and git status[^\n]*not a reason to void/i);
+});
