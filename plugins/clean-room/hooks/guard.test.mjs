@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {decide, pathVerdict} from './decide.mjs';
+import {decide, pathVerdict, settle} from './decide.mjs';
 import {canon, initRun, markRebuild, stamp, hasStamp, denials} from '../skills/clean-room/scripts/run.mjs';
 import {nextStep, promptFor} from '../skills/clean-room/scripts/steps.mjs';
 import {makeRepo, tmp, alt, agentRan, reEscape, shortNameOf} from '../skills/clean-room/scripts/fixtures.mjs';
@@ -188,4 +188,15 @@ test('the hook fails closed when its own code cannot load', () => {
   assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'deny'); assert.match(r.stdout, /guard failed/);
   const other = spawnSync(process.execPath, [lone], {input: JSON.stringify({tool_name: 'Read', tool_input: {file_path: 'x'}, cwd: e.repo}), encoding: 'utf8'});
   assert.equal(other.stdout, '');
+});
+test('two hooks that both decided to let a spawn through: only the one that takes the stamp does', () => {
+  const e = setup();
+  const prompt = promptFor(e.run, first);
+  const a = e.spawn('clean-room:blind-designer', prompt); const b = e.spawn('clean-room:blind-designer', prompt);
+  assert.equal(a.action, 'pass'); assert.equal(b.action, 'pass');                 // neither has written its stamp yet
+  assert.equal(settle(a, e.run, stamp).action, 'pass');
+  assert.match(settle(b, e.run, stamp).reason, /already been spawned/);
+  const read = e.designer('Read', {file_path: e.inRun('task-alternative-1.md')});  // an agent may read its task file twice
+  assert.equal(settle(read, e.run, stamp).action, 'allow'); assert.equal(settle(read, e.run, stamp).action, 'allow');
+  assert.deepEqual(settle({action: 'pass'}, e.run, stamp), {action: 'pass'});
 });

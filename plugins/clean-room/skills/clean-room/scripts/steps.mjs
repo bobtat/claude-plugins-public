@@ -105,7 +105,14 @@ export function writePacket(run, order) {
   } catch (e) {
     throw new Refusal(e.message);
   }
-  fs.writeFileSync(inRun(run, 'key.json'), JSON.stringify(built.key, null, 2));
+  // Only the caller that creates the key writes the packet. Two callers at once would otherwise
+  // each draw an order, and could leave one's key beside the other's packet.
+  try {
+    fs.writeFileSync(inRun(run, 'key.json'), JSON.stringify(built.key, null, 2), {flag: 'wx'});
+  } catch (e) {
+    if (e.code === 'EEXIST') return;
+    throw e;
+  }
   fs.writeFileSync(inRun(run, 'packet.md'), built.packet);
 }
 

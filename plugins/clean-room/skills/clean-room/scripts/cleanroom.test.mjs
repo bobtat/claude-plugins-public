@@ -257,3 +257,12 @@ test('a run whose record crashed can be closed, once the claim is plainly stale'
   assert.match(fs.readFileSync(e.json(['close', dir]).checkFile, 'utf8'), /Outcome: abandoned/);
   e.start(e.spec);                                                                 // and the repo is free again
 });
+test('selecting again in a replay after its packet was built leaves no stale key', () => {
+  const e = setup();
+  const first = e.designRun(); e.judged(first, 'alternative-1'); ok(e.run(['record', first]));
+  const dir = e.start(e.spec, '--replay', first);
+  ok(e.run(['packet', dir, '--order', 'original,alternative-1,alternative-2']));
+  e.selectDesign(dir);
+  ok(e.run(['packet', dir, '--order', 'alternative-2,alternative-1,original']));
+  assert.deepEqual(Object.values(JSON.parse(fs.readFileSync(path.join(dir, 'key.json'), 'utf8'))), ['alternative-2', 'alternative-1', 'original']);
+});
