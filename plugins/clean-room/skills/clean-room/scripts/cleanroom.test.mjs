@@ -232,3 +232,11 @@ test('an unknown command or missing argument prints usage and exits 2', () => {
   }
   assert.match(e.run(['next', path.join(e.repo, 'nowhere')]).stderr, /^clean-room: no run found/);
 });
+test('the order of a packet can be forced only in a replay, so a real check keeps its random order', () => {
+  const e = setup();
+  const dir = e.designRun();
+  for (const n of [1, 2]) { e.json(['next', dir]); agentRan(dir, `alternative-${n}`, alt(n)); }
+  const r = e.run(['packet', dir, '--order', 'original,alternative-1,alternative-2']);
+  assert.equal(r.status, 2); assert.match(r.stderr, /only for a replay/);
+  assert.equal(fs.existsSync(path.join(dir, 'packet.md')), false);
+});
