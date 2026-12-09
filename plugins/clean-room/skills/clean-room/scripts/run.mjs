@@ -363,7 +363,15 @@ export function initRun({target, cwd, alternatives, root = runsRoot(), now = new
     if (!same(first.target, t)) throw new Refusal(`${first.dir} checked a different file`);
     if (first.previous !== null) throw new Refusal(`${first.dir} was already rebuilt once; the outcome is brief-insufficient`);
     if (first.state !== 'rebuild') throw new Refusal(`${first.dir} is not marked for rebuild`);
-    if (!claim(first, 'rebuild')) throw new Refusal(`${first.dir} is already being rebuilt`);
+    // The lock is looked for under the folder given here, so under another one the first run's lock would never move.
+    if (!same(parent(first.dir), root)) throw new Refusal(`${first.dir} was opened under another runs folder; set CLEAN_ROOM_RUNS to ${parent(first.dir)}`);
+    if (!claim(first, 'rebuild')) {
+      // The lock moves to the second run in one step, and that is the mark that a rebuild began. While it still names
+      // the first run, an old claim was left by an init that died before that step, and one command may take it over.
+      const held = readLock(lockFile(root, repo));
+      const began = held === null || !same(held, first.dir);
+      if (began || !takeOver(first, 'rebuild', STALE_CLAIM_MS)) throw new Refusal(`${first.dir} is already being rebuilt`);
+    }
     run.previous = first.dir;
     if (alternatives === undefined) run.alternatives = first.alternatives;
   }
@@ -500,6 +508,9 @@ export function closeRun(run, root) {
   const held = readLock(lock);
   if (held !== null && same(held, run.dir)) fs.rmSync(lock, {force: true});
 }
+
+// A record or the start of a rebuild takes well under a second, so a claim this old belongs to a command that died.
+export const STALE_CLAIM_MS = 60_000;
 
 /** True for the first caller only, so two commands at once cannot both write. */
 export function claim(run, what) {
