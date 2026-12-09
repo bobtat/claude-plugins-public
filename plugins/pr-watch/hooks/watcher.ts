@@ -51,8 +51,9 @@ function withError(s: WatchState, host: string, kind: HostErrorKind, detail: str
   return { ...s, errors: { ...s.errors, [host]: error } }
 }
 
-// Absent in records stored before it existed.
-const lookedAt = (rec: PrRecord): number => (Number.isFinite(rec.lastLookupAt) ? rec.lastLookupAt! : 0)
+// Absent in records stored before it existed; a time ahead of now (a clock set back) is ignored.
+const lookedAt = (rec: PrRecord, now: number): number =>
+  Number.isFinite(rec.lastLookupAt) && rec.lastLookupAt! <= now ? rec.lastLookupAt! : 0
 
 function withoutError(s: WatchState, host: string): WatchState {
   const { [host]: _error, ...errors } = s.errors
@@ -459,8 +460,8 @@ export class Watcher {
     // org behind SSO) would otherwise cost a lookup on every poll for as long as it lasts.
     const due = Object.values(s.prs)
       .filter((rec) => rec.host === host && rec.closedAt === null && !prs.has(rec.key)
-        && now - lookedAt(rec) >= LOOKUP_EVERY_MS)
-      .sort((a, b) => lookedAt(a) - lookedAt(b) || (a.key < b.key ? -1 : 1))
+        && now - lookedAt(rec, now) >= LOOKUP_EVERY_MS)
+      .sort((a, b) => lookedAt(a, now) - lookedAt(b, now) || (a.key < b.key ? -1 : 1))
       .slice(0, LOOKUPS_PER_POLL)
     const missing: Record<PrKey, PrState | null> = {}
     let limited: string | null = null
