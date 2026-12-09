@@ -55,6 +55,8 @@ The script decides the outcome from the files of the run. The session that runs 
 
 `docs/superpowers/checks/<document name>-check.md`, beside the `specs` and `plans` folders. An existing check file is never overwritten; a second check of the same document writes `-check-2.md`.
 
+The record is meant to be committed, and the agents name files by full path. In the record a path under the repository is written relative to the repository, the run directory as `<run>` and the home folder as `~`, so the name of your user folder is not in it. Other identifying text an agent copies from the code is not removed; read the record before you commit it.
+
 It holds the date, the target and the outcome with the script's reason; the line ranges that went to the brief and to the original; each alternative in full; the table of which label stood for which approach; the judgement, with the labels replaced by "the original" and "alternative 1"; the guard's denial log; for a rebuilt check, the first run's ranges, alternatives and brief problems without its verdict; and an author's note, where the session records which alternatives the document had already considered and any claim the code contradicts. The spec and the plan are never edited.
 
 ## Isolation
