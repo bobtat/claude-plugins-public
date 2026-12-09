@@ -103,7 +103,10 @@ export function decideOutcome({alternatives, judgement, key, stamps, replay, has
   return {outcome: 'verdict', reason: 'combine', problems: [], verdict: {approach: 'combine'}};
 }
 
-/** Every heading outside a fence gains one #, so embedded text sits below the record's own headings. */
+/**
+ * An agent's text as it goes under a heading of level `under` in the record. Every heading outside a fence moves
+ * down by the depth of that heading, and one that would still reach its level is put one below it.
+ */
 export function demote(text, under = 2) {
   const doc = parseDoc(text);
   const lines = [...doc.raw];
@@ -151,7 +154,7 @@ const CONSIDERED = '### Previously considered';
 const CORRECTIONS = '### Factual corrections';
 
 /**
- * The check file. Alternatives and the judgement are embedded one level down,
+ * The check file. Alternatives and the judgement are embedded below the heading they sit under,
  * so the record's own level-2 headings are the only ones at that level.
  */
 export function buildRecord({run, selection, alternatives, judgement, key, outcome, reason, problems, denials, previous, unplaceable, date}) {
