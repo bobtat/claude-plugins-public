@@ -86,13 +86,18 @@ async function boot($: EngineInterface, cfg: Config): Promise<App> {
     try {
       const [state, lock, now] = await Promise.all([peekState(kv), peekLock(kv), $.clock.now()])
       const health = isWatcher() ? watcher.health() : null
+      $.ui.status(statusText(state, lock, health, now, cfg.pollMinutes))
       const view: PrWatchView = { state, lock, health }
       const json = JSON.stringify(view)
       if (json !== lastView) {
-        await update($, viewAtom, () => view)
-        lastView = json
+        // $.state may refuse a value this size; the status line is set already, and the next tick retries.
+        try {
+          await update($, viewAtom, () => view)
+          lastView = json
+        } catch {
+          // The panel shows the last view it got.
+        }
       }
-      $.ui.status(statusText(state, lock, health, now, cfg.pollMinutes))
       const count = groups(state).needs.length
       const opens = cfg.openPanel === 'all' || (cfg.openPanel === 'watcher' && watcher.isRunning())
       if (opens && lastCount !== null && count > lastCount) void $.ui.open(PANE).catch(() => {})

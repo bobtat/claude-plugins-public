@@ -21,8 +21,14 @@ const error = (kind: HostErrorKind): HostError => ({ kind, detail: '', since: T0
 
 const FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{E0000}-\u{E007F}]/u
 
-// East Asian wide characters take two columns; nothing else in these inputs does.
-const width = (s: string) => [...s].reduce((n, c) => n + (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\uff00-\uff60\uffe0-\uffe6]/u.test(c) ? 2 : 1), 0)
+// Wide: East Asian ranges and the symbol and emoji blocks, written out here so the
+// test does not measure with the code it checks.
+const WIDE_RANGES = [[0x1100, 0x115f], [0x2600, 0x27bf], [0x2b00, 0x2bff], [0x2e80, 0xa4cf], [0xac00, 0xd7a3],
+  [0xf900, 0xfaff], [0xff00, 0xff60], [0xffe0, 0xffe6], [0x1f000, 0x1faff], [0x20000, 0x3fffd]]
+const width = (s: string) => [...s].reduce((n, c) => {
+  const cp = c.codePointAt(0)!
+  return n + (WIDE_RANGES.some(([lo, hi]) => cp >= lo! && cp <= hi!) ? 2 : 1)
+}, 0)
 
 test('statusText: nothing watched and no lock is no status line', () => {
   expect(statusText(watchState([]), null, null, T0, 5)).toBeUndefined()
@@ -203,6 +209,39 @@ test('panel row sanitises hostile titles', async ($, on) => {
   expect(width(titlePart)).toBeLessThanOrEqual(60)
   await ui.unmount()
 })
+
+// Built from code points: a literal emoji in the source is easy to mangle.
+const SPARKLES = String.fromCodePoint(0x2728)
+const RINGED_PLANET = String.fromCodePoint(0x1fa90)
+const EMOJI = [0x2728, 0x2705, 0x274c, 0x26a1, 0x2b50, 0x2615, 0x1f004, 0x1f201, 0x1f7e2, 0x1fa90, 0x1fae1]
+  .map((cp) => String.fromCodePoint(cp))
+
+test('safeLine counts emoji as two columns', () => {
+  for (const e of EMOJI) {
+    const line = safeLine(e.repeat(100), 60)
+    expect(width(line)).toBeLessThanOrEqual(60)
+    expect(line).toBe(e.repeat(29) + '…')
+  }
+})
+
+for (const [name, glyph] of [['sparkles', SPARKLES], ['ringed planet', RINGED_PLANET]] as const) {
+  test(`panel row keeps a title of 100 ${name} emoji to one line of 60 columns`, async ($, on) => {
+    mock.clock(on, { now: T0 })
+    const kv = memoryKv()
+    kv.seed('state', watchState([record({ title: 'go ' + glyph.repeat(100) })], [item(K7)]))
+    kv.seed('lock', fresh)
+    storeOver(on, kv)
+    desk(on)
+    await startSession($)
+
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const row = (await ui.findAll({ type: 'Text' })).find((t) => t.text.includes('go ' + glyph))!
+    expect(row).toBeDefined()
+    expect(row.text.includes('\n')).toBe(false)
+    expect(width(row.text.trim())).toBeLessThanOrEqual(60)
+    await ui.unmount()
+  })
+}
 
 test('links and open buttons only for https URLs on configured hosts', async ($, on) => {
   mock.clock(on, { now: T0 })
