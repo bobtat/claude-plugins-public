@@ -8,7 +8,7 @@ import { LOCK_KEY, REQUEST_PREFIX, STATE_KEY } from '../hooks/store'
 import type { Request } from '../hooks/types'
 import { Watcher } from '../hooks/watcher'
 import { searchArgv } from '../hooks/github'
-import { fakeClock, fakeRun, item, lock, memoryKv, MIN, prNode, record, recordingNotify, searchPage, T0, watchState } from './support'
+import { fakeClock, fakeRun, isReadOnlyGh, item, lock, memoryKv, MIN, prNode, record, recordingNotify, searchPage, T0, watchState } from './support'
 import type { RunAnswer } from './support'
 
 const K7 = 'github.com/acme/api#7'
@@ -156,7 +156,8 @@ test('setup reports logins, orgs and the repos of open PRs from a live search', 
   const search = run.calls.find((a) => a.includes('graphql'))!
   expect(search).toEqual(searchArgv('github.com', 'me', null))
   expect(run.calls.filter((a) => a.includes('graphql'))).toHaveLength(1)
-  expect(run.calls.every((a) => a[0] === 'gh' && ['auth', 'api'].includes(a[1]!))).toBe(true)
+  expect(run.calls.length).toBeGreaterThan(0)
+  for (const argv of run.calls) expect(isReadOnlyGh(argv)).toBe(true)
   expect(run.calls.some((a) => a.join(' ').includes('mutation'))).toBe(false)
 })
 

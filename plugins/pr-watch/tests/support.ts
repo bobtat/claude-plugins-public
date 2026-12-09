@@ -325,6 +325,27 @@ function ghDefault(argv: string[]): RunAnswer {
   return { exitCode: 1, stderr: 'not stubbed' }
 }
 
+// Exactly the gh calls Plan 1 may make: each read-only, each argv spelled out.
+export function isReadOnlyGh(argv: string[]): boolean {
+  const same = (want: string[]) => argv.length === want.length && want.every((w, i) => argv[i] === w)
+  if (same(['gh', '--version'])) return true
+  const host = argv[4] ?? ''
+  if (!/^[a-z0-9][a-z0-9.-]*$/.test(host) || argv[3] !== '--hostname') return false
+  if (same(['gh', 'auth', 'status', '--hostname', host])) return true
+  if (same(['gh', 'api', 'user', '--hostname', host, '--jq', '.login'])) return true
+  if (same(['gh', 'api', 'user/orgs', '--hostname', host, '--paginate', '--jq', '.[].login'])) return true
+  if (!same(['gh', 'api', 'graphql', '--hostname', host, ...argv.slice(5)])) return false
+  const pairs = argv.slice(5)
+  if (pairs.length % 2 !== 0 || pairs[0] !== '-f' || !/^query=query\(/.test(pairs[1] ?? '')) return false
+  for (let i = 0; i < pairs.length; i += 2) {
+    const [flag, value] = [pairs[i]!, pairs[i + 1]!]
+    if (/mutation/i.test(value)) return false
+    const ok = flag === '-f' ? /^(query|q|after|owner|repo)=/.test(value) : flag === '-F' && /^n=[1-9]\d*$/.test(value)
+    if (!ok) return false
+  }
+  return true
+}
+
 export const command = ($: Engine, args: string): Promise<string> =>
   $.command.run({
     command: 'pr-watch', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 160 },

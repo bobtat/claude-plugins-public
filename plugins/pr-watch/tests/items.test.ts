@@ -361,7 +361,7 @@ test('a merged or closed PR leaves one item', () => {
   expect(closed.prs[KEY]!.closedAt).toBe(T0 + MIN)
 
   const failing = poll(base, [], { now: T0 + MIN, missing: { [KEY]: null } }).state
-  expect(failing.prs[KEY]).toEqual({ ...base.prs[KEY]!, lookupFailedSince: T0 + MIN })
+  expect(failing.prs[KEY]).toEqual({ ...base.prs[KEY]!, lookupFailedSince: T0 + MIN, lastLookupAt: T0 + MIN })
   expect(failing.items).toEqual(base.items)
   const still = poll(failing, [], { now: T0 + 3 * DAY, missing: { [KEY]: null } }).state
   expect(still.prs[KEY]!.lookupFailedSince).toBe(T0 + MIN)
@@ -373,9 +373,12 @@ test('a merged or closed PR leaves one item', () => {
 
   const seenAgain = poll(failing, [snapshot({ checks: 'FAILURE', comments: [comment('b1', 'bob', 10)] })], { now: T0 + 2 * MIN }).state
   expect(seenAgain.prs[KEY]!.lookupFailedSince).toBe(null)
+  // Seen in the search again, so the next time it goes missing it is looked up at once.
+  expect(seenAgain.prs[KEY]!.lastLookupAt).toBeUndefined()
 
   const openWatched = poll(base, [], { now: T0 + MIN, missing: { [KEY]: 'OPEN' } }).state
   expect(openWatched.prs[KEY]).toBeDefined()
+  expect(openWatched.prs[KEY]!.lastLookupAt).toBe(T0 + MIN)
   expect(openWatched.items).toEqual(base.items)
 
   const unwatched = poll(base, [snapshot()], { now: T0 + MIN, config: { ...cfg, exclude: ['acme/api'] } }).state

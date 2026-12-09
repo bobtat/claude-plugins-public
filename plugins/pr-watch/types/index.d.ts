@@ -36,6 +36,7 @@ export interface PrRecord {            // stored, compact
   isTruncated: boolean
   firstSeen: number; closedAt: number | null
   lookupFailedSince: number | null     // a missing PR whose state lookup keeps failing
+  lastLookupAt?: number                // when this PR's state was last looked up while the search did not return it
 }
 export type ItemKind =
   | 'feedback' | 'untrusted-comment' | 'changes-requested' | 'conflict'

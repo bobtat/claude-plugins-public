@@ -7,7 +7,7 @@ import type { Clock, Kv, Notice, Notify } from '../hooks/deps'
 import { addRequest, LOCK_KEY, REQUEST_PREFIX, STATE_KEY } from '../hooks/store'
 import type { Item, Lock, WatchState } from '../hooks/types'
 import { Watcher } from '../hooks/watcher'
-import { fakeClock, fakeRun, gate, memoryKv, MIN, prNode, recordingNotify, searchPage, T0 } from './support'
+import { fakeClock, fakeRun, gate, isReadOnlyGh, memoryKv, MIN, prNode, recordingNotify, searchPage, T0 } from './support'
 import type { RunAnswer } from './support'
 
 const GHE = 'ghe.example.test'
@@ -870,17 +870,92 @@ test('nothing is ever written to GitHub', async () => {
   await flush()
   await w.stop()
   expect(run.calls.some(isLookup)).toBe(true)
-  const readOnly = (argv: string[]): boolean => {
-    const [gh, a, b] = argv
-    if (gh !== 'gh') return false
-    if (a === '--version') return argv.length === 2
-    if (a === 'auth') return b === 'status'
-    if (a !== 'api') return false
-    if (b === 'user' || b === 'user/orgs') return true
-    return b === 'graphql' && argv.some((x) => x.startsWith('query=query'))
-  }
   for (const argv of run.calls) {
-    expect(readOnly(argv)).toBe(true)
+    expect(isReadOnlyGh(argv)).toBe(true)
     expect(argv.some((x) => /mutation/i.test(x))).toBe(false)
   }
+})
+
+test('the read-only check refuses near misses', () => {
+  for (const argv of [
+    ['gh', '--version', 'x'],
+    ['gh', 'auth', 'login', '--hostname', 'github.com'],
+    ['gh', 'auth', 'status', '--hostname', 'github.com', '-t'],
+    ['gh', 'api', 'user', '--hostname', 'github.com', '-X', 'PATCH'],
+    ['gh', 'api', 'user/orgs', '--hostname', 'github.com'],
+    ['gh', 'api', 'graphql', '--hostname', 'github.com', '-f', 'query=mutation { x }'],
+    ['gh', 'api', 'graphql', '--hostname', 'github.com', '-f', 'query=query { x }', '-F', 'n=@/etc/passwd'],
+    ['gh', 'api', 'graphql', '--hostname', 'github.com', '-f', 'query=query { x }', '-F', 'q=1'],
+    ['gh', 'api', 'graphql', '--hostname', 'github.com', '-f', 'query=query { x }', '--method', 'POST'],
+    ['gh', 'api', 'repos/acme/api/merges', '--hostname', 'github.com'],
+    ['gh', 'pr', 'merge', '7'],
+  ]) {
+    expect(isReadOnlyGh(argv)).toBe(false)
+  }
+})
+
+// Polls once with `first` open PRs, then with none, so each becomes a lookup.
+function vanishing(n: number, prState: Gh['prState']) {
+  let gone = false
+  const looked: number[][] = []
+  let poll: number[] = []
+  const t = world({
+    search: () => ({ stdout: searchPage(gone ? [] : Array.from({ length: n }, (_, i) => prNode({ number: i + 1 })), null) }),
+    prState: (host, owner, repo, k) => {
+      poll.push(k)
+      return prState!(host, owner, repo, k)
+    },
+  })
+  const nextPoll = async (ms: number) => {
+    poll = []
+    await t.clock.advance(ms)
+    await flush()
+    looked.push(poll)
+  }
+  return { ...t, looked, nextPoll, vanish: () => void (gone = true) }
+}
+
+test('missing-PR lookups are capped at 10 a poll, least recently checked first, and repeat at most hourly', async () => {
+  // OPEN for a PR the search no longer returns, as for one in an archived repository.
+  const v = vanishing(15, () => prStateOut('OPEN'))
+  await v.w.start()
+  await flush()
+  v.vanish()
+  await v.nextPoll(5 * MIN)
+  await v.nextPoll(5 * MIN)
+  await v.nextPoll(5 * MIN)
+  expect(v.looked.map((p) => p.length)).toEqual([10, 5, 0])
+  expect([...v.looked[0]!, ...v.looked[1]!].sort((a, b) => a - b)).toEqual(Array.from({ length: 15 }, (_, i) => i + 1))
+  for (let m = 15; m < 60; m += 5) await v.nextPoll(5 * MIN)
+  expect(v.looked.slice(3).every((p) => p.length === 0)).toBe(true)
+  await v.nextPoll(5 * MIN)
+  expect(v.looked[v.looked.length - 1]!.sort((a, b) => a - b)).toEqual(v.looked[0]!.sort((a, b) => a - b))
+  expect(stateOf(v.kv).prs[KEY7]?.closedAt).toBe(null)
+})
+
+test('a failing lookup is retried at most hourly and the PR is kept', async () => {
+  const v = vanishing(1, () => ({ exitCode: 1, stderr: 'HTTP 502' }))
+  await v.w.start()
+  await flush()
+  v.vanish()
+  for (let m = 0; m < 65; m += 5) await v.nextPoll(5 * MIN)
+  expect(v.looked.map((p) => p.length)).toEqual([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+  expect(stateOf(v.kv).prs['github.com/acme/api#1']?.lookupFailedSince).toBe(T0 + 5 * MIN)
+})
+
+test('a rate-limited lookup stops the lookups and backs the host off', async () => {
+  const v = vanishing(3, () => ({ exitCode: 1, stderr: 'gh: API rate limit exceeded for user ID 1.' }))
+  await v.w.start()
+  await flush()
+  v.vanish()
+  await v.nextPoll(5 * MIN)
+  expect(v.looked[0]).toHaveLength(1)
+  const s = stateOf(v.kv)
+  expect(s.lastPoll).toBe(T0 + 5 * MIN)
+  expect(s.errors['github.com']?.kind).toBe('rate-limit')
+  expect(s.backoff['github.com']).toEqual({ intervalMs: 10 * MIN, until: T0 + 15 * MIN })
+  const before = searches(v.run).length
+  await v.nextPoll(5 * MIN)
+  expect(searches(v.run).length).toBe(before)
+  expect(v.looked[1]).toHaveLength(0)
 })

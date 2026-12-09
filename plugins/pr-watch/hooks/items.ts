@@ -262,14 +262,14 @@ export function nextState(
     const old = oldItems.get(key) ?? []
     if (state === null) {
       const failedSince = rec.lookupFailedSince ?? now
-      const record = { ...rec, lookupFailedSince: failedSince }
+      const record = { ...rec, lookupFailedSince: failedSince, lastLookupAt: now }
       if (rec.closedAt === null && now - failedSince >= LOOKUP_GIVE_UP) put(closePr(record, 'CLOSED', old, now, 'no longer visible'))
       else put({ record, items: old })
     } else if (state === 'OPEN') {
       if (!isWatched(cfg, rec)) continue
       const reopened = rec.closedAt !== null
       put({
-        record: { ...rec, state, closedAt: null, lookupFailedSince: null },
+        record: { ...rec, state, closedAt: null, lookupFailedSince: null, lastLookupAt: now },
         items: reopened ? old.filter((i) => i.kind !== 'merged' && i.kind !== 'closed') : old,
       })
     } else {
