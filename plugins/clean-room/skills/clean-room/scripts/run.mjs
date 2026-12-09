@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 
 /**
  * @typedef {{version: 1, dir: string, created: string, repo: string, target: string,
- *   kind: 'design'|'plan', alternatives: number, excluded: string[], references: string[],
+ *   kind: 'design'|'plan', alternatives: number, excluded: string[], hidden?: string[], references: string[],
  *   checksDir: string, state: 'open'|'rebuild'|'closed', previous: string|null,
  *   replay: string|null, checkFile: string|null}} Run
  * Every path is absolute with forward slashes and keeps its letter case.
@@ -381,7 +381,7 @@ export function initRun({target, cwd, alternatives, root = runsRoot(), now = new
     if (!same(source.target, t)) throw new Refusal(`${source.dir} checked a different file`);
     if (source.state !== 'closed') throw new Refusal(`${source.dir} is not closed`);
     const copied = alternativeFiles(source.dir).slice(0, alternatives ?? Infinity);
-    Object.assign(run, {replay: source.dir, checksDir: dir, alternatives: Math.max(copied.length, 1), excluded: source.excluded, references: source.references});
+    Object.assign(run, {replay: source.dir, checksDir: dir, alternatives: Math.max(copied.length, 1), excluded: source.excluded, hidden: source.hidden ?? [], references: source.references});
   }
 
   if (first !== null) {
@@ -459,8 +459,19 @@ export function addSources(run, files) {
     const folder = base(parent(c)).toLowerCase();
     const entry = (folder === 'specs' || folder === 'plans') && !isInside(run.repo, parent(parent(c))) ? parent(parent(c)) : c;
     if (!run.excluded.some(e => same(e, entry))) run.excluded.push(entry);
+    // A file excluded on its own, whose name an agent is never shown.
+    if (entry === c && !(run.hidden ?? []).includes(c)) run.hidden = [...(run.hidden ?? []), c];
   }
   saveRun(run);
+}
+
+/**
+ * An excluded entry in the words an agent is given. A source of the brief or the original kept outside specs and
+ * plans is excluded as one file, and a name such as queue-based-export.md tells a designer what the original is.
+ * @returns {{file: boolean, text: string}}
+ */
+export function entryShown(run, entry) {
+  return (run.hidden ?? []).includes(entry) ? {file: true, text: `one file in ${parent(entry)}`} : {file: false, text: entry};
 }
 
 /** Replaces the list: a reference left out of a later selection is no longer readable. */

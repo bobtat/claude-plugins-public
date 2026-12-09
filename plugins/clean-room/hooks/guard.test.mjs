@@ -6,7 +6,7 @@ import path from 'node:path';
 import {spawnSync, spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {decide, pathVerdict, settle} from './decide.mjs';
-import {canon, initRun, markRebuild, stamp, hasStamp, own, denials} from '../skills/clean-room/scripts/run.mjs';
+import {canon, initRun, addSources, markRebuild, stamp, hasStamp, own, denials} from '../skills/clean-room/scripts/run.mjs';
 import {nextStep, promptFor} from '../skills/clean-room/scripts/steps.mjs';
 import {makeRepo, tmp, alt, agentRan, reEscape, shortNameOf} from '../skills/clean-room/scripts/fixtures.mjs';
 
@@ -352,4 +352,16 @@ test('a Git Bash spelling of a drive path is refused: the tools open the drive p
     for (const p of [path.join(e.repo, 'docs/superpowers'), e.repo, path.join(e.repo, 'src')]) assert.equal(e.designer(tool, {pattern: '*', path: posix(p)}).action, 'deny', `${tool} ${p}`);
   }
   assert.equal(e.designer('Glob', {pattern: posix(path.join(e.repo, 'docs')) + '/**', path: path.join(e.repo, 'src')}).action, 'deny');
+});
+test('a refusal does not name a source file kept outside specs and plans: its name can give the original away', () => {
+  const e = setup(); e.spawned('alternative-1');
+  const notes = path.join(e.repo, 'design/notes'); fs.mkdirSync(notes, {recursive: true});
+  fs.writeFileSync(path.join(notes, 'queue-based-export.md'), 'q\n'); fs.writeFileSync(path.join(notes, 'other.md'), 'o\n');
+  addSources(e.run, [path.join(notes, 'queue-based-export.md')]);
+  for (const [tool, input] of [['Grep', {pattern: 'x', path: notes}], ['Grep', {pattern: 'x', path: path.join(e.repo, 'design')}], ['Glob', {pattern: '*', path: notes}], ['Glob', {pattern: 'design/**', path: e.repo}]]) {
+    const d = e.designer(tool, input);
+    assert.equal(d.action, 'deny', tool); assert.doesNotMatch(d.reason, /queue-based/, d.reason); assert.match(d.reason, /one file in .*design\/notes/, d.reason);
+  }
+  assert.equal(e.designer('Read', {file_path: path.join(notes, 'queue-based-export.md')}).action, 'deny');
+  assert.deepEqual(e.designer('Read', {file_path: path.join(notes, 'other.md')}), {action: 'pass'});
 });
