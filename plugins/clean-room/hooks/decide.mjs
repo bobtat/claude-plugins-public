@@ -38,6 +38,9 @@ export function pathVerdict(run, root, tool, input, cwd) {
   // A listing starts where the pattern's fixed leading folders end. From there a wildcard reaches any depth,
   // and a name alone is enough for an agent to report it as seen, which voids the check.
   const pattern = String(input.pattern ?? '');
+  // The tool trims a pattern and expands a leading ~, as it does a path.
+  if (pattern !== pattern.trim()) return 'a pattern that starts or ends with a space';
+  if (pattern.startsWith('~')) return 'a pattern that starts with ~';
   const drive = /^[A-Za-z]:/.exec(pattern)?.[0] ?? '';
   // Off Windows a backslash escapes the next character; it does not separate folders.
   const segments = pattern.slice(drive.length).split(process.platform === 'win32' ? /[\\/]/ : '/');
