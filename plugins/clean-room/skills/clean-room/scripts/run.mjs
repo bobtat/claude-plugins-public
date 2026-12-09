@@ -77,7 +77,6 @@ export function same(a, b) {
   return key(canon(a)) === key(canon(b));
 }
 
-/** A path is inside itself. */
 /** The calendar day where the person is. toISOString gives the day in UTC, which is tomorrow for an evening west of it. */
 export function localDate(date = new Date()) {
   const two = n => String(n).padStart(2, '0');
@@ -87,6 +86,7 @@ export function localDate(date = new Date()) {
 /** A path under root, measured from it. A root such as C:/ or / already ends in the slash. */
 export const below = (root, p) => p.slice(root.endsWith('/') ? root.length : root.length + 1);
 
+/** A path is inside itself. */
 export function isInside(child, parentDir) {
   const c = key(canon(child));
   const p = key(canon(parentDir));
@@ -176,11 +176,7 @@ function newestDocument(base) {
   return newest === null ? null : canon(newest.file);
 }
 
-/**
- * Every directory under the repo whose path ends docs/superpowers, every .superpowers directory,
- * and every .git or .claude directory below the root. The path rules exclude all of these by name
- * anyway; they are listed so that a search starting above one can be refused.
- */
+// A folder that is out of bounds by its name alone, wherever it sits.
 const namedOut = (name, dir) => {
   const n = name.toLowerCase();
   return EXCLUDED_NAMES.includes(n) || (n === 'superpowers' && path.basename(dir).toLowerCase() === 'docs');
@@ -215,6 +211,11 @@ export function excludedBelow(from, limits = BELOW_LIMITS) {
   return undefined;
 }
 
+/**
+ * Every directory under the repo whose path ends docs/superpowers, every .superpowers directory,
+ * and every .git or .claude directory below the root. The path rules exclude all of these by name
+ * anyway; they are listed so that a search starting above one can be refused.
+ */
 export function findExcludedFolders(repo) {
   const found = [];
   const walk = dir => {
@@ -239,15 +240,10 @@ export function findExcludedFolders(repo) {
 const MAX_LISTED_FILES = 60;
 
 /**
- * Where a clean-room agent may start a listing or a search: every folder that holds nothing
- * excluded, and the files that sit beside such folders. Reads the tree only along the paths
- * that lead to something excluded.
- * @returns {{folders: string[], files: string[], more: number}} more counts the files left out of the list
- */
-/**
  * The folders an agent is told it may list and search, and the files beside them. A folder is named only when the
  * guard's own check at call time would pass it: nothing out of bounds anywhere under it, node_modules included, and
  * no more folders than excludedBelow will walk. Where that fails, the folders inside it are tried instead.
+ * @returns {{folders: string[], files: string[], more: number}} more counts the files left out of the list
  */
 export function listable(run, limits = BELOW_LIMITS) {
   // Every path here is already canonical, so they are compared as text: asking the file system
