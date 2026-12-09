@@ -9,9 +9,9 @@ import { clockFrom, keptEvery, kvFrom, runFrom } from './deps'
 import type { Kept, Run } from './deps'
 import { emptyState } from './items'
 import { makeNotify } from './notify'
-import { peekLock, peekState } from './store'
+import { peekLock, peekStateOf } from './store'
 import type { PrWatchView } from './types'
-import { groups, openUrl, Panel, statusText } from './view'
+import { groups, openUrl, Panel, statusText, visible } from './view'
 import { Watcher } from './watcher'
 
 const PANE = { id: 'pr-watch', title: 'PR watch' }
@@ -85,14 +85,15 @@ async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Prom
   // The only writer of the status line. Never throws: a timer has nowhere to report to.
   const refreshOnce = async () => {
     try {
-      const [state, lock, now] = await Promise.all([peekState(kv), peekLock(kv), $.clock.now()])
+      const [stored, lock, now] = await Promise.all([peekStateOf(kv), peekLock(kv), $.clock.now()])
       try {
         timer?.check(now)
       } catch {
         // The next refresh tries again.
       }
+      const state = visible(stored.state, cfg.hosts)
       const health = isWatcher() ? watcher.health() : null
-      $.ui.status(statusText(state, lock, health, now, cfg.pollMinutes))
+      $.ui.status(statusText(state, lock, health, now, cfg.pollMinutes, stored.newer))
       const view: PrWatchView = { state, lock, health }
       // The heartbeat moves every minute and the panel does not show it.
       const json = JSON.stringify({ ...view, lock: lock && { ...lock, heartbeat: 0 } })
@@ -119,7 +120,7 @@ async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Prom
   const refresh = (): Promise<void> => (queue = queue.then(refreshOnce))
 
   const ctx: CommandContext = {
-    watcher, kv, run, cfg, notify, isWatcher,
+    watcher, kv, run, cfg, notify, isWatcher, refresh,
     openPanel: () => void $.ui.open(PANE).catch(() => {}),
     now: () => $.clock.now(),
   }

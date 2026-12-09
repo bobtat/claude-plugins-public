@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { memoryKv, desk, item, lock, MIN, PANE, record, startSession, storeOver, T0, watchState } from './support'
-import { linkFor, openerArgv, safeLine, statusText } from '../hooks/view'
+import { linkFor, openerArgv, safeLine, statusText, visible } from '../hooks/view'
 import type { Health, HostError, HostErrorKind } from '../hooks/types'
 
 const HOSTS = ['github.com', 'ghe.example.test']
@@ -146,6 +146,41 @@ test('statusText: stays under 80 characters with 999 items and a 200-character h
   const text = statusText(s, fresh, { ...NO_HEALTH, notifyFailing: true }, T0, 5)!
   expect(text.startsWith('PR watch: 999 need you · 0 waiting · rate limited (hhh')).toBe(true)
   expect(text.length).toBeLessThanOrEqual(80)
+})
+
+test('visible hides the records, items, errors and counts of hosts no longer configured', () => {
+  const G3 = 'ghe.example.test/acme/api#3'
+  const s = watchState(
+    [record(), record({ host: 'ghe.example.test', number: 3 })],
+    [item(K7), item(G3)],
+    {
+      errors: { 'ghe.example.test': error('auth') },
+      watchedOf: { 'github.com': { shown: 1, total: 1 }, 'ghe.example.test': { shown: 200, total: 300 } },
+    },
+  )
+  const v = visible(s, ['github.com'])
+  expect(Object.keys(v.prs)).toEqual([K7])
+  expect(v.items.map((i) => i.pr)).toEqual([K7])
+  expect(v.errors).toEqual({})
+  expect(v.watchedOf).toEqual({ 'github.com': { shown: 1, total: 1 } })
+  expect(statusText(v, fresh, null, T0, 5)).toBe('PR watch: 1 need you · 0 waiting')
+  expect(visible(s, ['github.com', 'ghe.example.test'])).toEqual(s)
+  // Nothing is lost: the stored state is untouched.
+  expect(Object.keys(s.prs)).toHaveLength(2)
+})
+
+test('statusText: a heartbeat far in the future reads as a stopped watcher', () => {
+  const s = busy({ lastPoll: T0 - 30 * MIN })
+  expect(statusText(s, lock({ heartbeat: T0 + 6 * MIN, startedAt: T0 - 60 * MIN }), null, T0, 5))
+    .toBe('PR watch: watcher stopped 30 min ago')
+  expect(statusText(s, lock({ heartbeat: T0 + 4 * MIN, startedAt: T0 - 60 * MIN }), null, T0, 5))
+    .toBe('PR watch: watcher stalled, last poll 30 min ago')
+})
+
+test('statusText: a state from a newer pr-watch says so first', () => {
+  expect(statusText(watchState([]), fresh, { ...NO_HEALTH, saveFailedAt: T0 }, T0, 5, true))
+    .toBe('PR watch: state is from a newer pr-watch')
+  expect(statusText(watchState([]), null, null, T0, 5, true)).toBe('PR watch: state is from a newer pr-watch')
 })
 
 test('safeLine strips controls, bidi, invisible and tag characters and keeps one line', () => {
@@ -325,6 +360,24 @@ test('the panel groups PRs and marks a partial read', async ($, on) => {
   expect(texts.some((t) => t.includes('feedback, conflict') && t.includes('30m'))).toBe(true)
   expect(texts.some((t) => t.includes('(partial)'))).toBe(true)
   await ui.unmount()
+})
+
+test('the panel and status line leave out a host removed from the settings', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  const G3 = 'ghe.example.test/acme/api#3'
+  kv.seed('state', watchState([record({ host: 'ghe.example.test', number: 3 })], [item(G3)], {
+    errors: { 'ghe.example.test': error('network') },
+  }))
+  kv.seed('lock', fresh)
+  storeOver(on, kv)
+  const d = desk(on)
+  await startSession($)
+  expect(d.lastStatus()).toBe('PR watch: 0 need you · 0 waiting')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('Not watching anything yet.')
+  await ui.unmount()
+  expect(Object.keys((kv.peek('state') as { prs: object }).prs)).toEqual([G3])
 })
 
 test('an empty panel says nothing is watched', async ($, on) => {

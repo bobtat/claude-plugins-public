@@ -419,6 +419,28 @@ test('a reopened PR clears closedAt and is not pruned', () => {
   expect(prune(closed, T0 + 8 * DAY).items).toEqual([])
 })
 
+test('a PR closed, reopened and closed again at the same head is raised again', () => {
+  const closed = poll(primed(), [snapshot({ state: 'CLOSED' })], { now: T0 }).state
+  const id = `closed:${KEY}:aaa111`
+  expect(closed.notified[id]).toBe(T0)
+  const reopened = poll(closed, [snapshot()], { now: T0 + MIN }).state
+  expect(reopened.notified[id]).toBeUndefined()
+  const again = poll(reopened, [snapshot({ state: 'CLOSED' })], { now: T0 + 2 * MIN })
+  expect(again.raised.map((i) => i.id)).toEqual([id])
+
+  // Dismissed while closed: the record goes, and a reopen before the prune must not keep the old entries.
+  const dismissed = applyDismiss(closed, { kind: 'dismiss', pr: KEY, itemIds: [id], at: T0 }, T0)
+  expect(dismissed.prs[KEY]).toBeUndefined()
+  expect(dismissed.dismissed[id]).toBe(T0)
+  const back = poll(dismissed, [snapshot()], { now: T0 + MIN }).state
+  expect(back.dismissed[id]).toBeUndefined()
+  expect(back.notified[id]).toBeUndefined()
+  expect(poll(back, [snapshot({ state: 'MERGED' })], { now: T0 + 2 * MIN }).raised.map((i) => i.kind)).toEqual(['merged'])
+  const merged = poll(back, [snapshot({ state: 'MERGED' })], { now: T0 + 2 * MIN }).state
+  const backAgain = poll(merged, [], { now: T0 + 3 * MIN, missing: { [KEY]: 'OPEN' } }).state
+  expect(backAgain.notified[`merged:${KEY}:aaa111`]).toBeUndefined()
+})
+
 test('dismissals survive pruning while their PR is watched', () => {
   const s1 = poll(primed(), [snapshot({ comments: [comment('b1', 'bob', 10)] })]).state
   const id = s1.items[0]!.id

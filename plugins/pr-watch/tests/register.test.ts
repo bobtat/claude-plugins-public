@@ -1,8 +1,10 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { LOCK_KEY, STATE_KEY } from '../hooks/store'
+import { addRequest, LOCK_KEY, STATE_KEY } from '../hooks/store'
 import type { Lock } from '../hooks/types'
-import { command, desk, gate, item, lock, memoryKv, MIN, record, startSession, storeOver, T0, watchState } from './support'
+import {
+  command, desk, gate, item, lock, memoryKv, MIN, prNode, record, searchPage, startSession, storeOver, T0, watchState,
+} from './support'
 
 const K7 = 'github.com/acme/api#7'
 const K8 = 'github.com/acme/api#8'
@@ -176,6 +178,54 @@ test('register: a reload resumes the lock with the same holder', async ($, on) =
   await clock.settle()
 
   expect(lockOf(kv)).toMatchObject({ holder, generation: 4, sessionId: 's-new', machine: 'box-1', released: false })
+})
+
+// The watcher session from start to cleared: gh answers a PR with failing checks.
+function failingChecks(on: Parameters<typeof storeOver>[0]) {
+  const kv = memoryKv()
+  storeOver(on, kv)
+  const d = desk(on, {
+    platform: 'linux',
+    run: (argv) => {
+      if (argv[0] === 'notify-send') return { exitCode: 0 }
+      if (argv[0] === 'gh' && argv.some((a) => a.startsWith('q='))) return { stdout: searchPage([prNode({ rollup: 'FAILURE' })], null) }
+      return undefined
+    },
+  })
+  const toasts = () => d.runs.filter((a) => a[0] === 'notify-send')
+  return { kv, d, toasts }
+}
+
+test('register: end to end, failing checks are raised, notified, dismissed in the session and stay cleared', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const { d, toasts } = failingChecks(on)
+  await startSession($)
+  expect(await command($, 'start')).toBe('Watching github.com; the first poll is running.')
+  await clock.advance(VIEW_MS)
+  expect(d.lastStatus()).toBe('PR watch: 1 need you · 0 waiting')
+  expect(toasts()).toEqual([['notify-send', '--', 'PR watch', 'acme/api#7 needs you: checks failed']])
+
+  expect(await command($, 'dismiss acme/api#7')).toBe('Dismissed; the list updates within a moment.')
+  await clock.settle()
+  expect(d.lastStatus()).toBe('PR watch: 0 need you · 1 waiting')
+  await clock.advance(5 * MIN)
+  expect(d.lastStatus()).toBe('PR watch: 0 need you · 1 waiting')
+  expect(toasts()).toHaveLength(1)
+})
+
+test('register: end to end, a dismissal another session stores is applied within a minute', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const { kv, d } = failingChecks(on)
+  await startSession($)
+  await command($, 'start')
+  await clock.advance(VIEW_MS)
+  expect(d.lastStatus()).toBe('PR watch: 1 need you · 0 waiting')
+
+  // What /pr-watch dismiss in a viewer session writes.
+  await addRequest(kv, { kind: 'dismiss', pr: K7, itemIds: [`checks-failed:${K7}:abc123`], at: T0 + VIEW_MS })
+  await clock.advance(MIN)
+  expect(d.lastStatus()).toBe('PR watch: 0 need you · 1 waiting')
+  expect((await kv.keys()).filter((k) => k.startsWith('req:'))).toEqual([])
 })
 
 test('register: the view is saved again only when more than the heartbeat changed', async ($, on) => {
