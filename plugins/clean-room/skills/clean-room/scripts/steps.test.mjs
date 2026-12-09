@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {initRun, stamp} from './run.mjs';
+import {initRun, loadRun, closeRun, addSources, stamp} from './run.mjs';
 import {stepName, outputFile, taskFile, agentFor, promptFor, stepFromPrompt, taskText, spawnedStep, stuck, nextStep, writePacket} from './steps.mjs';
 import {makeRepo, tmp, alt, judgement, agentRan, reEscape} from './fixtures.mjs';
 
@@ -210,4 +210,20 @@ test('two next commands at once leave one key and the packet that goes with it',
     assert.ok(results.some(r => r.code === 0));
     packetFollowsKey(run);
   }
+});
+test('a task file does not name a source file kept outside specs and plans', () => {
+  const run = extracted();
+  const notes = path.join(run.repo, 'design/notes'); fs.mkdirSync(notes, {recursive: true});
+  for (const f of ['queue-based-export.md', 'retry-queue.md', 'other.md']) fs.writeFileSync(path.join(notes, f), 'x\n');
+  addSources(run, [path.join(notes, 'queue-based-export.md'), path.join(notes, 'retry-queue.md')]);
+  for (const step of [first, {role: 'judge'}]) {
+    const t = taskText(loadRun(run.dir), step);
+    assert.doesNotMatch(t, /queue/);
+    assert.equal(t.split('\n').filter(l => /^- one file in .*design\/notes \(/.test(l)).length, 1, t);
+    assert.match(t, /design\/notes\/other\.md/);
+  }
+  // A replay of the check keeps the file hidden.
+  const closed = loadRun(run.dir); closeRun(closed);
+  const again = initRun({target: closed.target, cwd: closed.repo, root: path.dirname(closed.dir), replay: closed.dir});
+  assert.doesNotMatch(taskText(again, {role: 'judge'}), /queue/);
 });

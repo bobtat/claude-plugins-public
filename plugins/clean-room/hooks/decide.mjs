@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import {Refusal, canon, same, isInside, excludedBy, excludedBelow, hasStamp, stampAge, owner, ownsAStep} from '../skills/clean-room/scripts/run.mjs';
+import {Refusal, canon, same, isInside, excludedBy, excludedBelow, entryShown, hasStamp, stampAge, owner, ownsAStep} from '../skills/clean-room/scripts/run.mjs';
 import {stepFromPrompt, agentFor, stepName, taskFile, outputFile, spawnedStep} from '../skills/clean-room/scripts/steps.mjs';
 
 /** @typedef {import('../skills/clean-room/scripts/run.mjs').Run} Run */
@@ -33,7 +33,7 @@ export function pathVerdict(run, root, tool, input, cwd) {
   if (tool === 'Grep') {
     // A search returns lines, so it must not start above anything excluded.
     const covered = covers(run, root, from);
-    return covered === undefined ? null : `this search would cover ${covered}; search a directory that does not contain it`;
+    return covered === undefined ? null : `this search would cover ${entryShown(run, covered).text}; search a directory that does not contain it`;
   }
   // A listing starts where the pattern's fixed leading folders end. From there a wildcard reaches any depth,
   // and a name alone is enough for an agent to report it as seen, which voids the check.
@@ -59,8 +59,10 @@ export function pathVerdict(run, root, tool, input, cwd) {
   const start = absolute ? canon(`${drive}/${fixed}`, from) : fixed === '' ? from : canon(fixed, from);
   const startWhy = excludedBy(run, start);
   if (startWhy !== null) return `${start} is out of bounds (${startWhy})`;
-  const shown = covers(run, root, start);
-  return shown === undefined ? null : `a listing from ${start} would show names under ${shown}; list one of the folders the task file names`;
+  const covered = covers(run, root, start);
+  if (covered === undefined) return null;
+  const entry = entryShown(run, covered);
+  return `a listing from ${start} would show ${entry.file ? entry.text : `names under ${entry.text}`}; list one of the folders the task file names`;
 }
 
 // A spawn of one of this plugin's agents, by anyone: only the script's own prompt, in order, once.
