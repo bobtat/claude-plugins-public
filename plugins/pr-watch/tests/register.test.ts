@@ -42,6 +42,24 @@ test('register: the view timer follows the store', async ($, on) => {
   expect(d.lastStatus()).toBe('PR watch: 1 need you · 0 waiting')
 })
 
+test('register: the status line updates when the view cannot be saved', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  // $.state refuses the view, as it might for a value over a size limit it does not document.
+  on('state.set', async (_$, e, next) => (e.key === 'view' ? { deny: 'value too large' } : next(e)))
+  const kv = memoryKv()
+  kv.seed(STATE_KEY, watchState([record()], []))
+  kv.seed(LOCK_KEY, lock({ heartbeat: T0 }))
+  storeOver(on, kv)
+  const d = desk(on)
+  await startSession($)
+  expect(d.lastStatus()).toBe('PR watch: 0 need you · 1 waiting')
+
+  kv.seed(STATE_KEY, watchState([record()], [item(K7)], { lastPoll: T0 + 10_000 }))
+  kv.seed(LOCK_KEY, lock({ heartbeat: T0 + 10_000 }))
+  await clock.advance(VIEW_MS)
+  expect(d.lastStatus()).toBe('PR watch: 1 need you · 0 waiting')
+})
+
 test('register: a viewer shows a stalled watcher', { options: { pollMinutes: 5 } }, async ($, on) => {
   mock.clock(on, { now: T0 })
   const kv = memoryKv()
