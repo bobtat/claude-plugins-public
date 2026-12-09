@@ -215,12 +215,11 @@ export function parsePrState(stdout: string): PrState | null {
 }
 
 export function classifyGhError(exitCode: number, stderr: string, parsed: SearchResult | null): HostErrorKind {
-  void exitCode
   if (parsed && parsed.errors.length > 0) return 'partial'
-  if (/SAML|SSO/i.test(stderr)) return 'partial'
-  if (/gh auth login|HTTP 401|authentication/i.test(stderr)) return 'auth'
-  if (/rate limit|HTTP 429|secondary rate/i.test(stderr)) return 'rate-limit'
-  if (parsed === null) return 'bad-answer'
+  if (/\b(SAML|SSO)\b/i.test(stderr)) return 'partial'
+  if (/gh auth login|\bHTTP 401\b|\bauthentication\b/i.test(stderr)) return 'auth'
+  if (/\brate limit|\bHTTP 429\b|\bsecondary rate/i.test(stderr)) return 'rate-limit'
+  if (exitCode === 0 && parsed === null) return 'bad-answer'
   return 'network'
 }
 

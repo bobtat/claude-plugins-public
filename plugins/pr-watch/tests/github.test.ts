@@ -342,7 +342,12 @@ test('classifyGhError names each kind', () => {
   expect(classifyGhError(0, '', bad)).toBe('bad-answer')
   expect(classifyGhError(1, 'dial tcp: lookup api.github.com: no such host', ok)).toBe('network')
   expect(classifyGhError(1, '', ok)).toBe('network')
-  expect(classifyGhError(1, 'connection reset by peer', bad)).toBe('bad-answer')
+  expect(classifyGhError(1, 'connection reset by peer', bad)).toBe('network')
+  expect(classifyGhError(1, 'dial tcp: lookup api.github.com: no such host', bad)).toBe('network')
+  expect(classifyGhError(1, 'the account is associated with an association', bad)).toBe('network')
+  expect(classifyGhError(0, 'unexpected output', bad)).toBe('bad-answer')
+  expect(classifyGhError(1, 'reauthentication needed', bad)).toBe('network')
+  expect(classifyGhError(1, 'SSO required', bad)).toBe('partial')
 })
 
 test('classifyGhError is partial from parsed errors with no SSO wording in stderr', () => {
