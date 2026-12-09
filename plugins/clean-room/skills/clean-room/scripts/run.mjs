@@ -501,10 +501,11 @@ export function markRebuild(run) {
   saveRun(run);
 }
 
-export function closeRun(run, root) {
+export function closeRun(run) {
   run.state = 'closed';
   saveRun(run);
-  const lock = lockFile(root, run.repo);
+  // Under the folder the run lives in: CLEAN_ROOM_RUNS may not be what it was when the run was opened.
+  const lock = lockFile(parent(run.dir), run.repo);
   const held = readLock(lock);
   if (held !== null && same(held, run.dir)) fs.rmSync(lock, {force: true});
 }

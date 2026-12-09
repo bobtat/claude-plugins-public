@@ -67,7 +67,7 @@ test('with a worktree inside the repo, each working directory finds its own chec
 test('closing releases the repo; a closed run is not open', () => {
   const {repo, spec, root} = fresh();
   const first = initRun({target: spec, cwd: repo, root});
-  closeRun(first, root); assert.equal(loadRun(first.dir).state, 'closed'); assert.equal(openRunFor(repo, root), null);
+  closeRun(first); assert.equal(loadRun(first.dir).state, 'closed'); assert.equal(openRunFor(repo, root), null);
   assert.ok(initRun({target: spec, cwd: repo, root}));
 });
 test('a rebuild takes over the lock from a run marked for it, once', () => {
@@ -92,11 +92,11 @@ test('a replay copies a closed run\'s files and records inside its own directory
   for (const f of ['brief.md', 'original.md', 'selection.json']) fs.writeFileSync(path.join(first.dir, f), '{}');
   fs.writeFileSync(path.join(first.dir, 'alternative-1.md'), alt(1)); fs.writeFileSync(path.join(first.dir, 'alternative-2.md'), alt(2));
   assert.throws(() => initRun({target: spec, cwd: repo, root, replay: first.dir}), /not closed/);
-  closeRun(first, root);
+  closeRun(first);
   const again = initRun({target: spec, cwd: repo, root, replay: first.dir});
   for (const f of ['brief.md', 'original.md', 'alternative-1.md', 'alternative-2.md', 'selection.json']) assert.ok(fs.existsSync(path.join(again.dir, f)), f);
   assert.equal(again.replay, first.dir); assert.equal(again.checksDir, again.dir); assert.equal(again.alternatives, 2);
-  closeRun(again, root);
+  closeRun(again);
   const pair = initRun({target: spec, cwd: repo, root, replay: first.dir, alternatives: 1});   // the form test compares two approaches
   assert.equal(fs.existsSync(path.join(pair.dir, 'alternative-2.md')), false); assert.ok(fs.existsSync(path.join(pair.dir, 'alternative-1.md')));
 });
@@ -428,7 +428,7 @@ test('an old claim is no way to a second rebuild: once the lock has moved, the r
   // As an init leaves things when it stops after moving the lock and before it marks the first run closed.
   markRebuild(loadRun(first.dir)); aged(first, 'rebuild', 120_000);
   assert.throws(() => initRun({target: spec, cwd: repo, root, rebuild: first.dir}), /already being rebuilt|already rebuilt/);
-  closeRun(loadRun(second.dir), root);
+  closeRun(loadRun(second.dir));
   assert.throws(() => initRun({target: spec, cwd: repo, root, rebuild: first.dir}), /already being rebuilt|already rebuilt/);
   assert.equal(openRunFor(repo, root), null);
 });
