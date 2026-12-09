@@ -95,6 +95,7 @@ Every other agent and session passes straight through the guard. The hook still 
 ## Requirements
 
 - Node.js 22 or later, on the `PATH` as `node`. The script and the guard use built-in modules only.
+- Claude Code 2.1.63 or later, tested on 2.1.340. The guard knows a spawn by the tool name `Agent`, which earlier versions call `Task`, and it tells a blind agent's calls from the session's by the `agent_type` and `agent_id` fields of the hook input. Where the hook does not see a spawn, `next` refuses after printing the same one five times, so the check stops instead of spending an agent run on every round.
 - The superpowers plugin's document layout: `docs/superpowers/specs` and `docs/superpowers/plans`, or folders of those names elsewhere in the repository.
 
 Run directories are kept under the system temporary folder, in `clean-room` on Windows and `clean-room-<user id>` on Linux and macOS, where the folder is created for that user alone. They hold the brief and the original of each check and are not removed automatically. Set `CLEAN_ROOM_RUNS` to keep them elsewhere; the value must be the same for the session and for the hook.

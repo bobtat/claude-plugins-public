@@ -137,3 +137,9 @@ test('the skill and the README say when an agent may be spawned a second time, a
 test('the README says a check that is already void spawns nothing more', () => {
   assert.match(read('README.md'), /`next` stops at the first alternative written without its stamps/);
 });
+test('the README names the Claude Code version the guard needs, and the skill says what to do when no spawn is seen', () => {
+  const r = read('README.md');
+  assert.match(r, /Claude Code 2\.1\.63 or later/); assert.match(r, /`agent_type` and `agent_id`/); assert.match(r, /five times/);
+  assert.match(read('skills/clean-room/SKILL.md'), /`has seen none`[^\n]*`close <run>`/);
+  assert.equal(JSON.parse(read('hooks/hooks.json')).hooks.PreToolUse[0].matcher, 'Read|Grep|Glob|Write|Agent');
+});
