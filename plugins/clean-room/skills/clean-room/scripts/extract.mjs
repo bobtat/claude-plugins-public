@@ -117,7 +117,8 @@ export function outline(doc, skip) {
       let last = n + 1;
       // With its content beside it the marker's paragraph ends at the next blank line, and what follows is the task's steps.
       if (/^\*\*(Files|Interfaces):\*\*\s*$/.test(doc.raw[n - 1])) while (last <= end && isBlank(doc.raw[last - 1])) last++;
-      while (last <= end && !isBlank(doc.raw[last - 1])) last++;
+      // A step is a checkbox item, and a plan may put the first one straight under the list with no blank line between.
+      while (last <= end && !isBlank(doc.raw[last - 1]) && !/^\s*[-*+] \[[ xX]\]/.test(doc.raw[last - 1])) last++;
       groups.push(span(n, last - 1));
       n = last - 1;
     }

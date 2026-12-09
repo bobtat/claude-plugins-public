@@ -73,3 +73,15 @@ test('a Files line with its content beside it does not bring the task\'s steps i
   assert.match(text, /\*\*Files:\*\* a\.mjs, a\.test\.mjs/); assert.match(text, /`a\(\)` returns rows/);
   assert.doesNotMatch(text, /Step 1|Step 2/);
 });
+test('a task\'s steps written straight under its file list, with no blank line, stay out of the outline', () => {
+  const steps = '- [ ] **Step 1: write the failing test for the streaming writer**\n\n```js\ntest()\n```\n- [x] **Step 2: run it**\n';
+  for (const files of ['**Files:**\n- Create: a.mjs\n- Test: a.test.mjs\n', '**Files:**\n\n- Create: a.mjs\n- Test: a.test.mjs\n', '**Files:** a.mjs\n', '**Files:**\n* Create: a.mjs\n- Test: a.test.mjs\n']) {
+    for (const box of [steps, steps.replaceAll('- [', '* ['), steps.replaceAll('- [', '  - [')]) {
+      const {text} = outline(parseDoc(`# P\n\n### Task 1: Writer\n\n${files}${box}\n**Interfaces:**\n- write(rows)\n- [ ] **Step 3: commit**\n\n### Task 2: Route\n\n**Files:**\n- Modify: b.mjs\n`), []);
+      assert.doesNotMatch(text, /Step \d|failing test|test\(\)/, JSON.stringify(files + box));
+      for (const kept of ['a.mjs', 'write(rows)', 'Modify: b.mjs', '### Task 2: Route']) assert.ok(text.includes(kept), `${kept} in ${JSON.stringify(text)}`);
+    }
+  }
+  // A file entry that only looks like a box, or a box in ordinary prose, is not a step.
+  assert.match(outline(parseDoc('### Task 1: T\n\n**Files:**\n- Create: [x].mjs\n- Modify: lib/[ ]a.mjs\n'), []).text, /\[x\]\.mjs\n- Modify: lib\/\[ \]a\.mjs/);
+});
