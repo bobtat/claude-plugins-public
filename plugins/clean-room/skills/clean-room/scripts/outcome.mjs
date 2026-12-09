@@ -65,6 +65,9 @@ export function parseJudgement(text, labels) {
 export function decideOutcome({alternatives, judgement, key, stamps, replay, hasPrevious}) {
   if (judgement === null || key === null) throw new Error('judgement.md or key.json is missing');
   const noVerdict = (outcome, reason, problems = []) => ({outcome, reason, problems, verdict: null});
+  // A label means something under this run's shuffle only. What the judge reports is shown to the person at once, kept
+  // for the second run's record, and printed where there is no label table, so it leaves here in the person's terms.
+  const named = text => unblind(text, key);
 
   // Without the guard's stamps nothing shows that the agents were held to their files.
   const judged = Object.values(key).filter(name => name !== 'original').sort();
@@ -78,7 +81,7 @@ export function decideOutcome({alternatives, judgement, key, stamps, replay, has
   if (silent) return noVerdict('failed', `${silent.file} has no ## Excluded paths seen section, or it is empty`);
   const reported = seen.filter(s => s.lines.length > 0);
   if (reported.length > 0) {
-    return noVerdict('void', `${reported.map(s => s.file).join(', ')} reports an excluded path`, reported.flatMap(s => s.lines));
+    return noVerdict('void', `${reported.map(s => s.file).join(', ')} reports an excluded path`, reported.flatMap(s => (s.file === 'judgement.md' ? s.lines.map(named) : s.lines)));
   }
 
   let parsed;
@@ -88,7 +91,7 @@ export function decideOutcome({alternatives, judgement, key, stamps, replay, has
     return noVerdict('failed', `judgement.md: ${e.message}`);
   }
 
-  const material = parsed.problems.filter(p => p.severity === 'material').map(p => p.text);
+  const material = parsed.problems.filter(p => p.severity === 'material').map(p => named(p.text));
   if (material.length > 0 && hasPrevious) return noVerdict('brief-insufficient', 'a material problem with the brief remained after one rebuild', material);
   if (material.length > 0 && !replay) return noVerdict('rebuild', 'the judge found a material problem with the brief', material);
 
