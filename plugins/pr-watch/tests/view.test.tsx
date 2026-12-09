@@ -23,7 +23,8 @@ const FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u
 
 // Wide: East Asian ranges and the symbol and emoji blocks, written out here so the
 // test does not measure with the code it checks.
-const WIDE_RANGES = [[0x1100, 0x115f], [0x2600, 0x27bf], [0x2b00, 0x2bff], [0x2e80, 0xa4cf], [0xac00, 0xd7a3],
+const WIDE_RANGES = [[0x1100, 0x115f], [0x231a, 0x231b], [0x2329, 0x232a], [0x23e9, 0x23f3], [0x25fd, 0x25fe],
+  [0xfe10, 0xfe19], [0x2600, 0x27bf], [0x2b00, 0x2bff], [0x2e80, 0xa4cf], [0xac00, 0xd7a3],
   [0xf900, 0xfaff], [0xff00, 0xff60], [0xffe0, 0xffe6], [0x1f000, 0x1faff], [0x20000, 0x3fffd]]
 const width = (s: string) => [...s].reduce((n, c) => {
   const cp = c.codePointAt(0)!
@@ -173,6 +174,36 @@ test('linkFor allows only https URLs on configured hosts', () => {
     '',
   ]) {
     expect(linkFor(bad, HOSTS)).toBeNull()
+  }
+})
+
+test('linkFor allows only a pull request path, with no shell or opener metacharacters', () => {
+  expect(linkFor('https://github.com/octo-org/web.site_2/pull/12', HOSTS)).toBe('https://github.com/octo-org/web.site_2/pull/12')
+  // rundll32, explorer, wslview and xdg-open each read some of these.
+  for (const c of ['"', "'", '`', '$', '(', ')', ';', '&', '|', ',', '%', '<', '>', '!', '*', '^', '~', '{', '}', '[', ']']) {
+    expect(linkFor(`https://github.com/acme/api/pull/7${c}`, HOSTS)).toBeNull()
+    expect(linkFor(`https://github.com/acme/a${c}pi/pull/7`, HOSTS)).toBeNull()
+  }
+  for (const bad of [
+    'https://me:pw@github.com/acme/api/pull/7',
+    'https://github.com/acme/api/pull/7/files',
+    'https://github.com/acme/api/pull/7?x=1',
+    'https://github.com/acme/api/pull/7#top',
+    'https://github.com/acme/api/issues/7',
+    'https://github.com/acme/api/pull/',
+    'https://github.com/-acme/api/pull/7',
+    'https://github.com/acme/api/pull/7\n',
+    `https://github.com/acme/api/pull/7${String.fromCodePoint(0x202e)}`,
+    `https://github.com/acme/${String.fromCodePoint(0x0430)}pi/pull/7`,
+    'https://github.com/acme/../pull/7',
+  ]) {
+    expect(linkFor(bad, HOSTS)).toBeNull()
+  }
+})
+
+test('safeLine counts the emoji outside the symbol blocks as two columns', () => {
+  for (const cp of [0x231a, 0x231b, 0x2329, 0x232a, 0x23e9, 0x23f3, 0x25fd, 0x25fe, 0xfe10, 0xfe19]) {
+    expect(safeLine(String.fromCodePoint(cp).repeat(10), 9)).toBe(String.fromCodePoint(cp).repeat(4) + '…')
   }
 })
 

@@ -77,12 +77,12 @@ Set in `/config` under `pr-watch`.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `hosts` | `github.com` | Hosts to watch, separated by commas or spaces. `gh` must be signed in to each |
+| `hosts` | `github.com` | Host names to watch, separated by commas or spaces; letters, digits, dots and dashes only. `gh` must be signed in to each |
 | `include` | empty | Watch only these owners (`acme`), repositories (`acme/api`) or pull requests (`acme/api#7`). Empty watches every PR you author |
 | `exclude` | empty | Never watch these, written as for `include` |
 | `includeDrafts` | off | Watch draft pull requests too |
 | `trustedReviewers` | empty | Logins whose comments are treated as feedback to act on. Comments from anyone else are raised as untrusted |
-| `pollMinutes` | 5 | How often to ask GitHub for changes (at least 2) |
+| `pollMinutes` | 5 | How often to ask GitHub for changes (at least 2, at most 1440: one day) |
 | `quietMinutes` | 10 | How long a pull request must stay unchanged before a new item for it is raised |
 | `notify` | `on` | `on` sends a desktop notification when a pull request needs you; `off` sends none |
 | `openPanel` | `watcher` | `watcher` opens the panel in the session that watches, `all` in every session, `never` only on request |

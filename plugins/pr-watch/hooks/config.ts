@@ -17,35 +17,37 @@ export type Config = {
 const DEFAULT_HOST = 'github.com'
 const DEFAULT_POLL_MINUTES = 5
 const MIN_POLL_MINUTES = 2
+// A timer longer than 2^31-1 ms fires at once, so a huge value would poll in a tight loop.
+const MAX_POLL_MINUTES = 24 * 60
 const DEFAULT_QUIET_MINUTES = 10
 
 const ALLOWED = /^[A-Za-z0-9._/#-]+$/
+// Tested before lower-casing, which maps a few non-ASCII letters (the Kelvin sign) to ASCII.
+const HOST = /^[A-Za-z0-9][A-Za-z0-9.-]*$/
 
 // Entries end up in search text and comparisons, so anything outside a login,
 // repository or host spelling is dropped rather than escaped.
-function list(value: unknown, lowerCase: boolean): string[] {
+function list(value: unknown, allowed = ALLOWED): string[] {
   if (typeof value !== 'string') return []
-  return value
-    .split(/[\s,]+/)
-    .filter((entry) => ALLOWED.test(entry))
-    .map((entry) => (lowerCase ? entry.toLowerCase() : entry))
+  return value.split(/[\s,]+/).filter((entry) => allowed.test(entry))
 }
 
-function minutes(value: unknown, fallback: number, least: number): number {
+function minutes(value: unknown, fallback: number, least: number, most = Infinity): number {
   const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN
-  return Number.isFinite(n) ? Math.max(least, n) : fallback
+  return Number.isFinite(n) ? Math.min(most, Math.max(least, n)) : fallback
 }
 
 export function parseConfig(options: PluginOptions): Config {
-  // A host becomes an argv element for gh, where a leading dash would read as a flag.
-  const hosts = list(options.hosts, true).filter((host) => !host.startsWith('-'))
+  // A host becomes an argv element for gh, where a leading dash would read as a flag,
+  // and part of the URLs the panel links to.
+  const hosts = list(options.hosts, HOST).map((host) => host.toLowerCase())
   return {
     hosts: hosts.length > 0 ? hosts : [DEFAULT_HOST],
-    include: list(options.include, false),
-    exclude: list(options.exclude, false),
+    include: list(options.include),
+    exclude: list(options.exclude),
     includeDrafts: options.includeDrafts === true || options.includeDrafts === 'true',
-    trustedReviewers: list(options.trustedReviewers, false),
-    pollMinutes: minutes(options.pollMinutes, DEFAULT_POLL_MINUTES, MIN_POLL_MINUTES),
+    trustedReviewers: list(options.trustedReviewers),
+    pollMinutes: minutes(options.pollMinutes, DEFAULT_POLL_MINUTES, MIN_POLL_MINUTES, MAX_POLL_MINUTES),
     quietMinutes: minutes(options.quietMinutes, DEFAULT_QUIET_MINUTES, 0),
     notify: options.notify !== 'off',
     openPanel: options.openPanel === 'all' || options.openPanel === 'never' ? options.openPanel : 'watcher',

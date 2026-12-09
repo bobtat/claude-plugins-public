@@ -17,7 +17,7 @@ const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u
 // East Asian wide ranges, and the symbol and emoji blocks whole: a symbol
 // counted wide that draws narrow only costs a column, the reverse wraps the row.
 const WIDE: [number, number][] = [
-  [0x1100, 0x115f], [0x2600, 0x27bf], [0x2b00, 0x2bff], [0x2e80, 0x303e], [0x3041, 0x33ff],
+  [0x1100, 0x115f], [0x231a, 0x231b], [0x2329, 0x232a], [0x23e9, 0x23f3], [0x25fd, 0x25fe], [0xfe10, 0xfe19], [0x2600, 0x27bf], [0x2b00, 0x2bff], [0x2e80, 0x303e], [0x3041, 0x33ff],
   [0x3400, 0x4dbf], [0x4e00, 0x9fff], [0xa000, 0xa4cf], [0xac00, 0xd7a3], [0xf900, 0xfaff],
   [0xfe30, 0xfe4f], [0xff00, 0xff60], [0xffe0, 0xffe6], [0x1f000, 0x1faff], [0x20000, 0x3fffd],
 ]
@@ -49,11 +49,11 @@ function cutTo(text: string, columns: number): string {
   return out
 }
 
-// Strict on purpose: a URL with credentials, a port, a backslash or anything
-// outside printable ASCII is drawn as plain text rather than parsed charitably.
-const SAFE_URL = /^https:\/\/([A-Za-z0-9.-]+)(\/[\x21-\x7e]*)?$/
+// Strict on purpose: only a pull request's own page, with owner and repository as
+// GitHub spells them. The URL reaches rundll32, explorer, wslview or xdg-open, which
+// read quotes, `$`, `;`, `&` and the like, so anything else is drawn as plain text.
+const SAFE_URL = /^https:\/\/([A-Za-z0-9.-]+)\/[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.\.?\/)[A-Za-z0-9._-]+\/pull\/\d{1,10}$/
 export function linkFor(url: string, hosts: string[]): string | null {
-  if (url.length > 2048 || url.includes('@') || url.includes('\\')) return null
   const m = SAFE_URL.exec(url)
   if (!m) return null
   const host = m[1]!.toLowerCase()

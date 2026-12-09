@@ -42,7 +42,7 @@ export function searchArgv(host: string, login: string, after: string | null): s
 
 // owner and repo go with -f: a repository named 2024 must stay a string.
 export function prStateArgv(host: string, owner: string, repo: string, n: number): string[] {
-  return ['gh', 'api', 'graphql', '--hostname', host, '-f', 'query=' + PR_STATE_QUERY, '-f', 'owner=' + owner, '-f', 'repo=' + repo, '-F', 'n=' + n]
+  return ['gh', 'api', 'graphql', '--hostname', host, '-f', 'query=' + PR_STATE_QUERY, '-f', 'owner=' + owner, '-f', 'repo=' + repo, '-F', 'n=' + String(n)]
 }
 
 type Json = Record<string, unknown>

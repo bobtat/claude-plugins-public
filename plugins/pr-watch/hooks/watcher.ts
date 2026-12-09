@@ -9,6 +9,7 @@ import {
   beat, clearRequests, HEARTBEAT_MS, ownsLock, pendingRequests, readLock, readState, releaseLock, takeLock, writeState,
 } from './store'
 import type { Health, HostError, HostErrorKind, Item, PrKey, PrSnapshot, PrState, WatchState } from './types'
+import { safeLine } from './view'
 
 export interface WatcherDeps {
   kv: Kv; run: Run; clock: Clock; notify: Notify
@@ -92,7 +93,7 @@ export class Watcher {
     const taken = await this.begin()
     if (taken.ok) return `Watching ${hosts}; the first poll is running.`
     if (taken.holder === null) return 'Couldn\'t take the watch lock; try again.'
-    return `Another session is watching (${taken.holder.machine}, since ${hhmm(taken.holder.startedAt)}).`
+    return `Another session is watching (${safeLine(taken.holder.machine, 64)}, since ${hhmm(taken.holder.startedAt)}).`
   }
 
   async resume(): Promise<boolean> {
@@ -407,6 +408,8 @@ export class Watcher {
   }
 
   private async lookUp(host: string, owner: string, repo: string, n: number): Promise<PrState | null> {
+    // The number comes from the store and goes with -F, which reads a value starting with @ as a file.
+    if (!Number.isSafeInteger(n) || n <= 0) return null
     try {
       const out = await this.deps.run(prStateArgv(host, owner, repo, n), { timeoutMs: SEARCH_TIMEOUT_MS })
       return out.exitCode === 0 ? parsePrState(out.stdout) : null
