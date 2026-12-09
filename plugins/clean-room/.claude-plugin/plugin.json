@@ -1,6 +1,6 @@
 {
   "name": "clean-room",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Checks a superpowers design doc or implementation plan by having fresh agents design from the requirements alone, then a fresh judge compare the results with the original — so alternatives are not shaped by the first design",
   "author": {
     "name": "bobtat",
