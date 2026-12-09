@@ -213,7 +213,7 @@ function writeRecord(run, {outcome, reason, problems = [], judgement = null, key
     denials: denials(run), previous: firstRun(run), unplaceable, date: localDate(),
   });
   run.checkFile = writeCheckFile(run, text);
-  closeRun(run, runsRoot());
+  closeRun(run);
   return run.checkFile;
 }
 
@@ -307,7 +307,7 @@ function closing(run) {
     const reason = judged ? 'closed by command after the judge had written' : "closed by command after the first run's judge had written";
     checkFile = writeRecord(run, {outcome: 'abandoned', reason, problems, ...shown});
   } else {
-    closeRun(run, runsRoot());
+    closeRun(run);
   }
   print({closed: true, checkFile});
 }
