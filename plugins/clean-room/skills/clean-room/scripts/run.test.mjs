@@ -438,3 +438,12 @@ test('a rebuild is refused under another runs folder than the first run was open
   assert.throws(() => initRun({target: spec, cwd: repo, root: path.join(tmp(), 'elsewhere'), rebuild: first.dir}), /CLEAN_ROOM_RUNS/);
   assert.equal(initRun({target: spec, cwd: repo, root, rebuild: first.dir}).previous, first.dir);
 });
+test('a claim that was given back is claimed, not taken over: commands waiting on it must not collide', () => {
+  const {repo, spec, root} = fresh();
+  const run = initRun({target: spec, cwd: repo, root});
+  // As another waiting command leaves things for a moment while it takes a claim over.
+  fs.writeFileSync(path.join(run.dir, 'claimed-note.taking-over'), 'x');
+  assert.equal(takeOver(run, 'note', 60_000), true);
+  assert.equal(takeOver(run, 'note', 60_000), false);
+  assert.ok(Number.isFinite(claimAge(run, 'note')));
+});
