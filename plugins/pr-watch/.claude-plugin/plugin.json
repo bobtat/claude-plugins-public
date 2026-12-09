@@ -1,0 +1,84 @@
+{
+  "name": "pr-watch",
+  "version": "0.1.0",
+  "description": "Watches the pull requests you author on GitHub or GitHub Enterprise through the gh CLI, and raises the ones that need you: new review feedback, requested changes, conflicts, failed checks, or a PR that is ready to merge",
+  "author": {
+    "name": "bobtat",
+    "email": ""
+  },
+  "license": "MIT",
+  "keywords": [
+    "github",
+    "pull-requests",
+    "gh-cli",
+    "code-review",
+    "notifications",
+    "status-line",
+    "mod"
+  ],
+  "userConfig": {
+    "hosts": {
+      "type": "string",
+      "title": "GitHub hosts",
+      "description": "Hosts to watch, separated by commas or spaces. gh must be signed in to each (gh auth login --hostname).",
+      "default": "github.com"
+    },
+    "include": {
+      "type": "string",
+      "title": "Include",
+      "description": "Watch only these owners (acme), repositories (acme/api) or pull requests (acme/api#7), separated by commas or spaces. Empty watches every PR you author.",
+      "default": ""
+    },
+    "exclude": {
+      "type": "string",
+      "title": "Exclude",
+      "description": "Never watch these owners, repositories or pull requests, written as for Include",
+      "default": ""
+    },
+    "includeDrafts": {
+      "type": "boolean",
+      "title": "Include drafts",
+      "description": "Watch draft pull requests too",
+      "default": false
+    },
+    "trustedReviewers": {
+      "type": "string",
+      "title": "Trusted reviewers",
+      "description": "Logins whose comments are treated as feedback to act on, separated by commas or spaces. Comments from anyone else are raised as untrusted.",
+      "default": ""
+    },
+    "pollMinutes": {
+      "type": "number",
+      "title": "Poll interval (minutes)",
+      "description": "How often to ask GitHub for changes (at least 2)",
+      "default": 5
+    },
+    "quietMinutes": {
+      "type": "number",
+      "title": "Quiet period (minutes)",
+      "description": "How long a pull request must stay unchanged before a new item for it is raised",
+      "default": 10
+    },
+    "notify": {
+      "type": "string",
+      "title": "Desktop notifications",
+      "description": "on: send a desktop notification when a pull request needs you. The notification names the PR and the category, never a title or comment text.",
+      "default": "on",
+      "options": [
+        "on",
+        "off"
+      ]
+    },
+    "openPanel": {
+      "type": "string",
+      "title": "Open the panel",
+      "description": "watcher: open it in the session that watches. all: open it in every session. never: open it only on request.",
+      "default": "watcher",
+      "options": [
+        "watcher",
+        "all",
+        "never"
+      ]
+    }
+  }
+}
