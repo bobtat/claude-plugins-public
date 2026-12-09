@@ -1,0 +1,856 @@
+import { expect, test } from 'claude-code/testing'
+
+import { parseConfig } from '../hooks/config'
+import type { Config } from '../hooks/config'
+import type { Clock, Kv, Notice, Notify } from '../hooks/deps'
+import { addRequest, LOCK_KEY, REQUEST_PREFIX, STATE_KEY } from '../hooks/store'
+import type { Item, Lock, WatchState } from '../hooks/types'
+import { Watcher } from '../hooks/watcher'
+import { fakeClock, fakeRun, gate, memoryKv, MIN, prNode, recordingNotify, searchPage, T0 } from './support'
+import type { RunAnswer } from './support'
+
+const GHE = 'ghe.example.test'
+const KEY7 = 'github.com/acme/api#7'
+const KEY8 = 'github.com/acme/api#8'
+const CONFLICT7 = `conflict:${KEY7}:abc123`
+
+type Answer = RunAnswer | 'reject' | Promise<RunAnswer | 'reject'>
+interface Gh {
+  version?: () => Answer
+  login?: (host: string) => Answer
+  search?: (host: string, after: string | null) => Answer
+  prState?: (host: string, owner: string, repo: string, n: number) => Answer
+}
+
+const arg = (argv: string[], prefix: string): string | null => argv.find((a) => a.startsWith(prefix))?.slice(prefix.length) ?? null
+const isSearch = (argv: string[]) => arg(argv, 'q=') !== null
+const isLookup = (argv: string[]) => arg(argv, 'owner=') !== null
+const prStateOut = (state: string): RunAnswer => ({ stdout: JSON.stringify({ data: { repository: { pullRequest: { state } } } }) })
+
+function gh(o: Gh = {}) {
+  return fakeRun((argv) => {
+    const host = argv[argv.indexOf('--hostname') + 1] ?? ''
+    if (argv[1] === '--version') return o.version?.() ?? { stdout: 'gh version 2.60.0\n' }
+    if (argv[1] === 'api' && argv[2] === 'user') return o.login?.(host) ?? { stdout: 'me\n' }
+    if (isSearch(argv)) return o.search?.(host, arg(argv, 'after=')) ?? { stdout: searchPage([], null) }
+    if (isLookup(argv)) {
+      return o.prState?.(host, arg(argv, 'owner=')!, arg(argv, 'repo=')!, Number(arg(argv, 'n='))) ?? prStateOut('OPEN')
+    }
+    return { exitCode: 1, stderr: 'unexpected call' }
+  })
+}
+
+// A store wrapper that records the keys each watcher writes successfully.
+function counting(kv: Kv): Kv & { writes: string[] } {
+  const writes: string[] = []
+  return {
+    ...kv,
+    writes,
+    async set(key, value, ifVersion) {
+      const r = await kv.set(key, value, ifVersion)
+      if (r.isSet) writes.push(key)
+      return r
+    },
+  }
+}
+
+// A clock wrapper that exposes the timer handles it gave out.
+function handles(clock: ReturnType<typeof fakeClock>): ReturnType<typeof fakeClock> & { timers: { ms: number; cancel(): void }[] } {
+  const timers: { ms: number; cancel(): void }[] = []
+  return {
+    now: () => clock.now(),
+    advance: (ms) => clock.advance(ms),
+    timers,
+    every(ms, fn) {
+      const h = clock.every(ms, fn)
+      timers.push({ ms, cancel: h.cancel })
+      return h
+    },
+  }
+}
+
+// Every fake answers through promises alone, so draining the microtask queue settles a tick.
+async function flush(): Promise<void> {
+  for (let i = 0; i < 3000; i++) await Promise.resolve()
+}
+
+// The fake clock fires due timers back to back; real time lets each tick finish first.
+async function minutes(clock: { advance(ms: number): Promise<void> }, n: number): Promise<void> {
+  for (let i = 0; i < n; i++) {
+    await clock.advance(MIN)
+    await flush()
+  }
+}
+
+const config = (options: Record<string, unknown> = {}): Config => parseConfig(options)
+
+function make(o: { kv?: Kv; run?: ReturnType<typeof gh>; clock?: Clock; notify?: Notify; holder?: string; machine?: string; cfg?: Config } = {}) {
+  const deps = {
+    kv: o.kv!, run: o.run ?? gh(), clock: o.clock!, notify: o.notify ?? recordingNotify(),
+    sessionId: 's-' + (o.holder ?? 'h1'), machine: o.machine ?? 'm1', holder: o.holder ?? 'h1',
+  }
+  return new Watcher(deps, o.cfg ?? config())
+}
+
+function world(gho: Gh = {}, cfg?: Config) {
+  const kv = memoryKv()
+  const clock = fakeClock(T0)
+  const run = gh(gho)
+  const notify = recordingNotify()
+  const w = make({ kv, run, clock, notify, cfg })
+  return { kv, clock, run, notify, w }
+}
+
+const stateOf = (kv: { peek(k: string): unknown }) => kv.peek(STATE_KEY) as WatchState
+const lockOf = (kv: { peek(k: string): unknown }) => kv.peek(LOCK_KEY) as Lock
+const searches = (run: { calls: string[][] }) => run.calls.filter(isSearch)
+const one = (over: object = {}) => ({ stdout: searchPage([prNode({ mergeable: 'CONFLICTING', ...over })], null) })
+const itemsSent = (sent: Notice[]): Item[] => sent.flatMap((n) => ('items' in n ? n.items : []))
+
+test('start polls at once and every pollMinutes', async () => {
+  const { kv, clock, run, w } = world({ search: () => one() })
+  expect(await w.start()).toBe('Watching github.com; the first poll is running.')
+  expect(w.isRunning()).toBe(true)
+  expect(w.generation()).toBe(1)
+  await flush()
+  expect(searches(run)).toHaveLength(1)
+  expect(stateOf(kv).prs[KEY7]?.state).toBe('OPEN')
+  expect(stateOf(kv).login['github.com']).toBe('me')
+  await clock.advance(5 * MIN - 1)
+  await flush()
+  expect(searches(run)).toHaveLength(1)
+  await clock.advance(1)
+  await flush()
+  expect(searches(run)).toHaveLength(2)
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(searches(run)).toHaveLength(3)
+  expect(stateOf(kv).lastPoll).toBe(T0 + 10 * MIN)
+  expect(run.calls.filter((a) => a[2] === 'user')).toHaveLength(1)
+})
+
+test('heartbeat and tick firing together keep the watcher', async () => {
+  const base = memoryKv()
+  const kv = counting(base)
+  const clock = fakeClock(T0)
+  const w = make({ kv, clock })
+  await w.start()
+  await flush()
+  await clock.advance(4 * MIN)
+  await flush()
+  const before = kv.writes.filter((k) => k === LOCK_KEY).length
+  await clock.advance(1 * MIN)
+  await flush()
+  expect(kv.writes.filter((k) => k === LOCK_KEY).length - before).toBe(1)
+  expect(w.isRunning()).toBe(true)
+  expect(w.health().tookOver).toBe(false)
+  expect(stateOf(base).lastPoll).toBe(T0 + 5 * MIN)
+})
+
+test('a version change with no write keeps the watcher', async () => {
+  const { kv, clock, w } = world()
+  await w.start()
+  await flush()
+  kv.bump('lock')
+  kv.bump('state')
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(w.isRunning()).toBe(true)
+  expect(w.health()).toEqual({ saveFailedAt: null, notifyFailing: false, tookOver: false })
+  expect(stateOf(kv).lastPoll).toBe(T0 + 5 * MIN)
+})
+
+test('an old load\'s tick after a reload does not overwrite', async () => {
+  const base = memoryKv()
+  const clock = fakeClock(T0)
+  const held = gate()
+  let n = 0
+  const search = () => (n++ === 0 ? held.promise.then(() => one({ title: 'from A' })) : one({ title: 'from B' }))
+  const kvA = counting(base)
+  const a = make({ kv: kvA, clock, run: gh({ search }) })
+  await a.start()
+  await flush()
+  expect(a.generation()).toBe(1)
+  const kvB = counting(base)
+  const b = make({ kv: kvB, clock, run: gh({ search }) })
+  expect(await b.resume()).toBe(true)
+  expect(b.generation()).toBe(2)
+  await flush()
+  expect(stateOf(base).prs[KEY7]?.title).toBe('from B')
+  held.open()
+  await flush()
+  expect(kvA.writes.filter((k) => k === STATE_KEY)).toHaveLength(0)
+  expect(stateOf(base).prs[KEY7]?.title).toBe('from B')
+  expect(lockOf(base)).toMatchObject({ holder: 'h1', generation: 2, released: false })
+})
+
+test('an old load\'s tick is dropped by the lock even when the state did not move', async () => {
+  const base = memoryKv()
+  const clock = fakeClock(T0)
+  const heldA = gate()
+  const heldB = gate()
+  let n = 0
+  const search = () => (n++ === 0 ? heldA.promise.then(() => one({ title: 'from A' })) : heldB.promise.then(() => one({ title: 'from B' })))
+  const kvA = counting(base)
+  const a = make({ kv: kvA, clock, run: gh({ search }) })
+  await a.start()
+  await flush()
+  const b = make({ kv: counting(base), clock, run: gh({ search }) })
+  expect(await b.resume()).toBe(true)
+  await flush()
+  heldA.open()
+  await flush()
+  expect(kvA.writes.filter((k) => k === STATE_KEY)).toHaveLength(0)
+  expect(a.isRunning()).toBe(true)
+  heldB.open()
+  await flush()
+  expect(stateOf(base).prs[KEY7]?.title).toBe('from B')
+})
+
+test('a state write that lost to a version change with our lock is retried, not a loss', async () => {
+  const base = memoryKv()
+  const kv = counting(base)
+  const clock = fakeClock(T0)
+  const held = gate()
+  let n = 0
+  const w = make({ kv, clock, run: gh({ search: () => (n++ === 1 ? held.promise.then(() => one()) : one()) }) })
+  await w.start()
+  await flush()
+  await clock.advance(5 * MIN)
+  await flush()
+  const writes = kv.writes.filter((k) => k === STATE_KEY).length
+  base.bump(STATE_KEY)
+  base.bump(LOCK_KEY)
+  held.open()
+  await flush()
+  expect(kv.writes.filter((k) => k === STATE_KEY).length).toBe(writes)
+  expect(w.isRunning()).toBe(true)
+  expect(w.health().tookOver).toBe(false)
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(kv.writes.filter((k) => k === STATE_KEY).length).toBe(writes + 1)
+  expect(stateOf(base).lastPoll).toBe(T0 + 10 * MIN)
+})
+
+test('a state write that lost to another holder stops the watcher', async () => {
+  const base = memoryKv()
+  let armed = false
+  const kv: Kv = {
+    ...base,
+    async set(key, value, ifVersion) {
+      if (armed && key === STATE_KEY) {
+        armed = false
+        base.seed(LOCK_KEY, { holder: 'h2', generation: 9, sessionId: 's-h2', machine: 'm2', startedAt: T0, heartbeat: T0 + 5 * MIN, released: false })
+        base.bump(STATE_KEY)
+      }
+      return base.set(key, value, ifVersion)
+    },
+  }
+  const clock = fakeClock(T0)
+  const notify = recordingNotify()
+  const w = make({ kv, clock, notify, run: gh({ search: () => one() }) })
+  await w.start()
+  await flush()
+  const sent = notify.sent.length
+  armed = true
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(w.isRunning()).toBe(false)
+  expect(w.health().tookOver).toBe(true)
+  expect(notify.sent.length).toBe(sent)
+})
+
+test('a long tick does not make the heartbeat re-arm the tick timer', async () => {
+  const kv = memoryKv()
+  const clock = handles(fakeClock(T0))
+  const held = gate()
+  let n = 0
+  const run = gh({ search: () => (n++ === 0 ? held.promise.then(() => one()) : one()) })
+  const w = make({ kv, clock, run })
+  await w.start()
+  await minutes(clock, 12)
+  expect(clock.timers.filter((t) => t.ms === 5 * MIN)).toHaveLength(1)
+  held.open()
+  await flush()
+  await minutes(clock, 3)
+  expect(searches(run)).toHaveLength(2)
+  expect(w.isRunning()).toBe(true)
+})
+
+test('a second start in the watcher session changes nothing', async () => {
+  const kv = memoryKv()
+  const clock = handles(fakeClock(T0))
+  const w = make({ kv, clock })
+  await w.start()
+  await flush()
+  expect(await w.start()).toBe('Already watching github.com.')
+  await flush()
+  expect(lockOf(kv).generation).toBe(1)
+  expect(clock.timers).toHaveLength(2)
+})
+
+test('two starts at once take the lock once', async () => {
+  const kv = memoryKv()
+  const clock = handles(fakeClock(T0))
+  const w = make({ kv, clock })
+  const said = await Promise.all([w.start(), w.start()])
+  expect(said).toEqual(['Watching github.com; the first poll is running.', 'Watching github.com; the first poll is running.'])
+  await flush()
+  expect(lockOf(kv).generation).toBe(1)
+  expect(clock.timers).toHaveLength(2)
+})
+
+test('a stop sent while starting stops the watcher', async () => {
+  const kv = memoryKv()
+  const clock = handles(fakeClock(T0))
+  const w = make({ kv, clock })
+  const starting = w.start()
+  expect(await w.stop()).toBe('Stopped watching.')
+  await starting
+  await flush()
+  expect(w.isRunning()).toBe(false)
+  expect(lockOf(kv).released).toBe(true)
+})
+
+test('resume survives a version change during a reload', async () => {
+  const kv = memoryKv()
+  const clock = fakeClock(T0)
+  const a = make({ kv, clock })
+  await a.start()
+  await flush()
+  kv.bump('lock')
+  const b = make({ kv, clock })
+  expect(await b.resume()).toBe(true)
+  expect(b.isRunning()).toBe(true)
+  expect(lockOf(kv).generation).toBe(2)
+  await flush()
+  await clock.advance(1 * MIN)
+  await flush()
+  expect(b.isRunning()).toBe(true)
+  expect(a.isRunning()).toBe(false)
+  expect(a.health().tookOver).toBe(true)
+})
+
+test('a stopped tick timer is re-armed by the heartbeat', async () => {
+  const kv = memoryKv()
+  const clock = handles(fakeClock(T0))
+  const run = gh()
+  const w = make({ kv, clock, run })
+  await w.start()
+  await flush()
+  clock.timers.find((t) => t.ms === 5 * MIN)!.cancel()
+  await minutes(clock, 9)
+  expect(searches(run)).toHaveLength(1)
+  await clock.advance(1 * MIN)
+  await flush()
+  expect(clock.timers.filter((t) => t.ms === 5 * MIN)).toHaveLength(2)
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(searches(run)).toHaveLength(2)
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(searches(run)).toHaveLength(3)
+})
+
+test('a woken old watcher writes nothing and reports took over', async () => {
+  const base = memoryKv()
+  const kv = counting(base)
+  const clock = fakeClock(T0)
+  const run = gh()
+  const w = make({ kv, clock, run })
+  await w.start()
+  await flush()
+  const theirs = { ...stateOf(base), lastPoll: T0 + 1 }
+  base.seed(LOCK_KEY, { holder: 'h2', generation: 7, sessionId: 's-h2', machine: 'm2', startedAt: T0, heartbeat: T0, released: false })
+  base.seed(STATE_KEY, theirs)
+  const writes = kv.writes.length
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(w.isRunning()).toBe(false)
+  expect(w.health().tookOver).toBe(true)
+  expect(kv.writes.length).toBe(writes)
+  expect(stateOf(base)).toEqual(theirs)
+  const calls = run.calls.length
+  await clock.advance(30 * MIN)
+  await flush()
+  expect(run.calls.length).toBe(calls)
+})
+
+test('the search is paged and its truncation recorded', async () => {
+  const page = (i: number) => searchPage(
+    Array.from({ length: 20 }, (_, k) => prNode({ number: i * 20 + k + 1 })), `c${i + 1}`, 250,
+  )
+  const afters: (string | null)[] = []
+  const { kv, run, w } = world({
+    search: (_h, after) => {
+      afters.push(after)
+      return { stdout: page(after === null ? 0 : Number(after.slice(1))) }
+    },
+  })
+  await w.start()
+  await flush()
+  expect(searches(run)).toHaveLength(10)
+  expect(afters.slice(0, 2)).toEqual([null, 'c1'])
+  expect(searches(run)[1]).toContain('after=c1')
+  for (const argv of searches(run)) expect(argv).toContain('--hostname')
+  expect(stateOf(kv).watchedOf['github.com']).toEqual({ shown: 200, total: 250 })
+  expect(Object.keys(stateOf(kv).prs)).toHaveLength(200)
+})
+
+test('repeated PRs across pages are counted once', async () => {
+  const { kv, w } = world({
+    search: (_h, after) => ({ stdout: after === null ? searchPage([prNode({ number: 7 })], 'c1', 2) : searchPage([prNode({ number: 7 }), prNode({ number: 8 })], null, 2) }),
+  })
+  await w.start()
+  await flush()
+  expect(stateOf(kv).watchedOf['github.com']).toEqual({ shown: 2, total: 2 })
+})
+
+test('a dismiss during a running tick is applied after it, not lost', async () => {
+  const held = gate()
+  let n = 0
+  const { kv, clock, w } = world({ search: () => (n++ === 1 ? held.promise.then(() => one()) : one()) })
+  await w.start()
+  await flush()
+  expect(stateOf(kv).items.map((i) => i.id)).toContain(CONFLICT7)
+  await clock.advance(5 * MIN)
+  await flush()
+  await addRequest(kv, { kind: 'dismiss', pr: KEY7, itemIds: [CONFLICT7], at: T0 + 5 * MIN })
+  w.applyRequestsSoon()
+  await flush()
+  expect(stateOf(kv).dismissed[CONFLICT7]).toBeUndefined()
+  held.open()
+  await flush()
+  expect(stateOf(kv).lastPoll).toBe(T0 + 5 * MIN)
+  expect(stateOf(kv).dismissed[CONFLICT7]).toBe(T0 + 5 * MIN)
+  expect((await kv.keys()).filter((k) => k.startsWith(REQUEST_PREFIX))).toHaveLength(0)
+})
+
+test('a dismiss request is kept when the write is refused', async () => {
+  const { kv, w } = world({ search: () => one() })
+  await w.start()
+  await flush()
+  await addRequest(kv, { kind: 'dismiss', pr: KEY7, itemIds: [CONFLICT7], at: T0 })
+  kv.refuseWrites(true)
+  w.applyRequestsSoon()
+  await flush()
+  expect(w.health().saveFailedAt).toBe(T0)
+  expect(stateOf(kv).dismissed[CONFLICT7]).toBeUndefined()
+  expect((await kv.keys()).filter((k) => k.startsWith(REQUEST_PREFIX))).toHaveLength(1)
+  kv.refuseWrites(false)
+  w.applyRequestsSoon()
+  await flush()
+  expect(stateOf(kv).dismissed[CONFLICT7]).toBe(T0)
+  expect((await kv.keys()).filter((k) => k.startsWith(REQUEST_PREFIX))).toHaveLength(0)
+})
+
+test('an unreadable store skips the tick and keeps the watcher', async () => {
+  const base = memoryKv()
+  let failing = false
+  const kv: Kv = {
+    ...base,
+    async getVersioned(key) {
+      if (failing && key === STATE_KEY) throw new Error('store: could not read')
+      return base.getVersioned(key)
+    },
+  }
+  const clock = fakeClock(T0)
+  const run = gh()
+  const w = make({ kv, clock, run })
+  await w.start()
+  await flush()
+  failing = true
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(w.isRunning()).toBe(true)
+  expect(w.health().saveFailedAt).toBe(T0 + 5 * MIN)
+  expect(searches(run)).toHaveLength(1)
+  w.applyRequestsSoon()
+  await flush()
+  failing = false
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(w.health().saveFailedAt).toBe(null)
+  expect(stateOf(base).lastPoll).toBe(T0 + 10 * MIN)
+})
+
+test('one failing host keeps the others', async () => {
+  let failGhe = false
+  let round = 0
+  const { kv, clock, w } = world({
+    search: (host) => {
+      if (host === GHE && failGhe) return { exitCode: 1, stderr: 'dial tcp: connection refused' }
+      return { stdout: searchPage([prNode({ number: host === GHE ? 3 : 7, title: 't' + round })], null) }
+    },
+  }, config({ hosts: `github.com ${GHE}` }))
+  await w.start()
+  await flush()
+  expect(Object.keys(stateOf(kv).prs).sort()).toEqual([`${GHE}/acme/api#3`, KEY7])
+  failGhe = true
+  round = 1
+  await clock.advance(5 * MIN)
+  await flush()
+  const s = stateOf(kv)
+  expect(s.errors[GHE]).toMatchObject({ kind: 'network', since: T0 + 5 * MIN })
+  expect(JSON.stringify(s.errors)).not.toContain('dial tcp')
+  expect(s.errors['github.com']).toBeUndefined()
+  expect(s.prs[`${GHE}/acme/api#3`]?.title).toBe('t0')
+  expect(s.prs[KEY7]?.title).toBe('t1')
+  failGhe = false
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(stateOf(kv).errors[GHE]).toBeUndefined()
+})
+
+test('a malformed login is a bad answer and is asked again', async () => {
+  let login = 'me; rm -rf ~'
+  const { kv, clock, run, w } = world({ login: () => ({ stdout: login + '\n' }) })
+  await w.start()
+  await flush()
+  expect(stateOf(kv).errors['github.com']?.kind).toBe('bad-answer')
+  expect(searches(run)).toHaveLength(0)
+  login = 'me'
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(stateOf(kv).errors['github.com']).toBeUndefined()
+  expect(run.calls.filter((a) => a[2] === 'user')).toHaveLength(2)
+  expect(searches(run)).toHaveLength(1)
+})
+
+test('a partial answer is used and reported', async () => {
+  const { kv, w } = world({
+    search: () => ({
+      exitCode: 1,
+      stderr: 'GraphQL: Resource protected by organization SAML enforcement.',
+      stdout: JSON.stringify({
+        data: JSON.parse(searchPage([prNode()], null)).data,
+        errors: [{ type: 'FORBIDDEN', message: "Resource protected by organization SAML enforcement for the 'octo-org' organization." }],
+      }),
+    }),
+  })
+  await w.start()
+  await flush()
+  const s = stateOf(kv)
+  expect(s.prs[KEY7]).toBeDefined()
+  expect(s.errors['github.com']).toEqual({ kind: 'partial', detail: 'octo-org', since: T0 })
+})
+
+test('gh missing is reported once, a timeout is not called missing', async () => {
+  const { kv, clock, run, w } = world({ version: () => 'reject' }, config({ hosts: `github.com ${GHE}` }))
+  expect(await w.start()).toBe(`Watching github.com, ${GHE}; the first poll is running.`)
+  await flush()
+  expect(w.isRunning()).toBe(true)
+  const first = stateOf(kv).errors
+  expect(first).toEqual({ 'github.com': { kind: 'gh-missing', detail: '', since: T0 }, [GHE]: { kind: 'gh-missing', detail: '', since: T0 } })
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(stateOf(kv).errors).toEqual(first)
+  expect(run.calls.filter((a) => a[1] === '--version')).toHaveLength(3)
+  expect(run.calls.filter((a) => a[1] !== '--version')).toHaveLength(0)
+
+  const t = world({ login: () => 'reject' })
+  await t.w.start()
+  await flush()
+  expect(stateOf(t.kv).errors['github.com']?.kind).toBe('timeout')
+  await t.clock.advance(5 * MIN)
+  await flush()
+  expect(t.run.calls.filter((a) => a[1] === '--version')).toHaveLength(1)
+  expect(stateOf(t.kv).errors['github.com']?.kind).toBe('timeout')
+})
+
+test('a search that does not answer is a timeout', async () => {
+  const { kv, w } = world({ search: () => 'reject' })
+  await w.start()
+  await flush()
+  expect(stateOf(kv).errors['github.com']?.kind).toBe('timeout')
+})
+
+test('rate limits back off per host up to 30 minutes', async () => {
+  let limited = true
+  const { kv, clock, run, w } = world({
+    search: (host) => (host === GHE && limited ? { exitCode: 1, stderr: 'API rate limit exceeded for user' } : { stdout: searchPage([], null) }),
+  }, config({ hosts: `github.com ${GHE}` }))
+  const gheSearches = () => searches(run).filter((a) => a.includes(GHE)).length
+  const comSearches = () => searches(run).filter((a) => a.includes('github.com')).length
+  await w.start()
+  await flush()
+  expect(stateOf(kv).backoff[GHE]).toEqual({ intervalMs: 10 * MIN, until: T0 + 10 * MIN })
+  expect(stateOf(kv).errors[GHE]?.kind).toBe('rate-limit')
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(gheSearches()).toBe(1)
+  expect(comSearches()).toBe(2)
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(gheSearches()).toBe(2)
+  expect(stateOf(kv).backoff[GHE]).toEqual({ intervalMs: 20 * MIN, until: T0 + 30 * MIN })
+  await minutes(clock, 20)
+  expect(gheSearches()).toBe(3)
+  expect(stateOf(kv).backoff[GHE]).toEqual({ intervalMs: 30 * MIN, until: T0 + 60 * MIN })
+  await minutes(clock, 30)
+  expect(gheSearches()).toBe(4)
+  expect(stateOf(kv).backoff[GHE]).toEqual({ intervalMs: 30 * MIN, until: T0 + 90 * MIN })
+  expect(comSearches()).toBe(13)
+  limited = false
+  await minutes(clock, 30)
+  expect(stateOf(kv).backoff[GHE]).toBeUndefined()
+  expect(stateOf(kv).errors[GHE]).toBeUndefined()
+})
+
+test('a PR gone from the search becomes merged or closed', async () => {
+  let second = false
+  const lookups: string[] = []
+  const { kv, clock, notify, w } = world({
+    search: () => ({ stdout: searchPage(second ? [prNode({ number: 9 })] : [prNode({ number: 7 }), prNode({ number: 8 }), prNode({ number: 9 })], null) }),
+    prState: (_h, owner, repo, n) => {
+      lookups.push(`${owner}/${repo}#${n}`)
+      return prStateOut(n === 7 ? 'MERGED' : 'CLOSED')
+    },
+  })
+  await w.start()
+  await flush()
+  second = true
+  await clock.advance(5 * MIN)
+  await flush()
+  const s = stateOf(kv)
+  expect(lookups.sort()).toEqual(['acme/api#7', 'acme/api#8'])
+  expect(s.prs[KEY7]?.state).toBe('MERGED')
+  expect(s.prs[KEY8]?.state).toBe('CLOSED')
+  expect(itemsSent(notify.sent).map((i) => i.kind).sort()).toEqual(['closed', 'merged'])
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(lookups).toHaveLength(2)
+})
+
+test('a failed lookup keeps the PR', async () => {
+  let second = false
+  const { kv, clock, w } = world({
+    search: () => ({ stdout: searchPage(second ? [] : [prNode({ number: 7 })], null) }),
+    prState: () => ({ exitCode: 1, stderr: 'HTTP 502' }),
+  })
+  await w.start()
+  await flush()
+  second = true
+  await clock.advance(5 * MIN)
+  await flush()
+  const rec = stateOf(kv).prs[KEY7]
+  expect(rec?.state).toBe('OPEN')
+  expect(rec?.closedAt).toBe(null)
+  expect(rec?.lookupFailedSince).toBe(T0 + 5 * MIN)
+})
+
+test('a refused write is reported and notifies nothing', async () => {
+  const { kv, clock, notify, w } = world({ search: () => ({ stdout: searchPage([prNode({ mergeable: 'CONFLICTING', rollup: 'FAILURE' })], null) }) })
+  await w.start()
+  kv.refuseWrites(true)
+  await flush()
+  expect(w.health().saveFailedAt).toBe(T0)
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(w.health().saveFailedAt).toBe(T0 + 5 * MIN)
+  expect(w.isRunning()).toBe(true)
+  expect(notify.sent).toHaveLength(0)
+  kv.refuseWrites(false)
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(w.health().saveFailedAt).toBe(null)
+  expect(notify.sent).toHaveLength(1)
+  expect(itemsSent(notify.sent).map((i) => i.kind).sort()).toEqual(['checks-failed', 'conflict'])
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(notify.sent).toHaveLength(1)
+})
+
+test('an item owed from a refused write is sent even if the refused write landed', async () => {
+  const base = memoryKv()
+  let landedOnce = true
+  const kv: Kv = {
+    ...base,
+    async set(key, value, ifVersion) {
+      const r = await base.set(key, value, ifVersion)
+      if (key === STATE_KEY && landedOnce) {
+        landedOnce = false
+        throw new Error('store: timed out after writing')
+      }
+      return r
+    },
+  }
+  const clock = fakeClock(T0)
+  const notify = recordingNotify()
+  const w = make({ kv, clock, notify, run: gh({ search: () => one() }) })
+  await w.start()
+  await flush()
+  expect(notify.sent).toHaveLength(0)
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(itemsSent(notify.sent).map((i) => i.id)).toEqual([CONFLICT7])
+})
+
+test('start after a took-over stop clears the old health', async () => {
+  const { kv, clock, w } = world()
+  await w.start()
+  await flush()
+  kv.seed(LOCK_KEY, { holder: 'h2', generation: 5, sessionId: 's-h2', machine: 'm2', startedAt: T0, heartbeat: T0, released: false })
+  await clock.advance(1 * MIN)
+  await flush()
+  expect(w.health().tookOver).toBe(true)
+  expect(w.isRunning()).toBe(false)
+  kv.seed(LOCK_KEY, { ...lockOf(kv), released: true })
+  expect(await w.start()).toBe('Watching github.com; the first poll is running.')
+  expect(w.health()).toEqual({ saveFailedAt: null, notifyFailing: false, tookOver: false })
+  expect(w.generation()).toBe(6)
+})
+
+test('notifications go out only after a successful write', async () => {
+  const kv = memoryKv()
+  const clock = fakeClock(T0)
+  const savedAtSend: boolean[] = []
+  const notify: Notify = async (n) => {
+    const s = kv.peek(STATE_KEY) as WatchState | undefined
+    savedAtSend.push('items' in n && n.items.every((i) => s !== undefined && i.id in s.notified))
+    return { ok: true, failures: [] }
+  }
+  const w = make({ kv, clock, notify, run: gh({ search: () => one() }) })
+  await w.start()
+  await flush()
+  expect(savedAtSend).toEqual([true])
+  expect(w.health().notifyFailing).toBe(false)
+})
+
+test('more than three raised items send one summary of distinct PRs', async () => {
+  const { notify, w } = world({
+    search: () => ({
+      stdout: searchPage([
+        prNode({ number: 7, mergeable: 'CONFLICTING', rollup: 'FAILURE' }),
+        prNode({ number: 8, mergeable: 'CONFLICTING', rollup: 'FAILURE' }),
+      ], null),
+    }),
+  })
+  await w.start()
+  await flush()
+  expect(notify.sent).toEqual([{ summaryPrs: 2 }])
+})
+
+test('three raised items are sent one by one in one notice', async () => {
+  const { notify, w } = world({
+    search: () => ({
+      stdout: searchPage([prNode({ number: 7, mergeable: 'CONFLICTING', rollup: 'FAILURE' }), prNode({ number: 8, mergeable: 'CONFLICTING' })], null),
+    }),
+  })
+  await w.start()
+  await flush()
+  expect(notify.sent).toHaveLength(1)
+  expect(itemsSent(notify.sent)).toHaveLength(3)
+})
+
+test('a failed notification sets notifyFailing', async () => {
+  const kv = memoryKv()
+  const clock = fakeClock(T0)
+  const w = make({ kv, clock, notify: recordingNotify(false), run: gh({ search: () => one() }) })
+  await w.start()
+  await flush()
+  expect(w.health().notifyFailing).toBe(true)
+
+  const kv2 = memoryKv()
+  const clock2 = fakeClock(T0)
+  const throwing: Notify = async () => {
+    throw new Error('no notifier')
+  }
+  const w2 = make({ kv: kv2, clock: clock2, notify: throwing, run: gh({ search: () => one() }) })
+  await w2.start()
+  await flush()
+  expect(w2.health().notifyFailing).toBe(true)
+  expect(w2.isRunning()).toBe(true)
+  const h = w2.health()
+  h.notifyFailing = false
+  expect(w2.health().notifyFailing).toBe(true)
+})
+
+test('stop releases the lock even while a tick is running', async () => {
+  const held = gate()
+  const { kv, w } = world({ search: () => held.promise.then(() => one()) })
+  await w.start()
+  await flush()
+  expect(await w.stop()).toBe('Stopped watching.')
+  expect(lockOf(kv).released).toBe(true)
+  expect(w.isRunning()).toBe(false)
+  expect(w.generation()).toBe(null)
+  held.open()
+  await flush()
+  expect(kv.peek(STATE_KEY)).toBeUndefined()
+  expect(await w.stop()).toBe('Not watching.')
+})
+
+test('stop then start in one session drops the old tick and polls again', async () => {
+  const held = gate()
+  let n = 0
+  const { kv, run, w } = world({ search: () => (n++ === 0 ? held.promise.then(() => one({ title: 'old' })) : one({ title: 'new' })) })
+  await w.start()
+  await flush()
+  await w.stop()
+  await w.start()
+  await flush()
+  expect(searches(run)).toHaveLength(2)
+  expect(stateOf(kv).prs[KEY7]?.title).toBe('new')
+  held.open()
+  await flush()
+  expect(stateOf(kv).prs[KEY7]?.title).toBe('new')
+  expect(w.isRunning()).toBe(true)
+  expect(w.generation()).toBe(2)
+})
+
+test('start in a second session reports the holder\'s machine', async () => {
+  const kv = memoryKv()
+  const clock = fakeClock(T0)
+  const a = make({ kv, clock, holder: 'h1', machine: 'desk' })
+  await a.start()
+  await flush()
+  const b = make({ kv, clock, holder: 'h2', machine: 'laptop' })
+  const d = new Date(T0)
+  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  expect(await b.start()).toBe(`Another session is watching (desk, since ${hhmm}).`)
+  expect(b.isRunning()).toBe(false)
+  expect(b.generation()).toBe(null)
+  expect(lockOf(kv)).toMatchObject({ holder: 'h1', generation: 1 })
+})
+
+test('a lock that cannot be taken says so', async () => {
+  const kv = memoryKv()
+  const clock = fakeClock(T0)
+  const w = make({ kv, clock })
+  kv.refuseWrites(true)
+  expect(await w.start()).toBe('Couldn\'t take the watch lock; try again.')
+  expect(w.isRunning()).toBe(false)
+})
+
+test('nothing is ever written to GitHub', async () => {
+  let second = false
+  const { clock, run, w } = world({
+    search: (_h, after) => ({
+      stdout: second
+        ? searchPage([], null)
+        : after === null ? searchPage([prNode({ number: 7 })], 'c1', 2) : searchPage([prNode({ number: 8 })], null, 2),
+    }),
+    prState: () => prStateOut('MERGED'),
+  }, config({ hosts: `github.com ${GHE}` }))
+  await w.start()
+  await flush()
+  second = true
+  await clock.advance(5 * MIN)
+  await flush()
+  await w.stop()
+  expect(run.calls.some(isLookup)).toBe(true)
+  const readOnly = (argv: string[]): boolean => {
+    const [gh, a, b] = argv
+    if (gh !== 'gh') return false
+    if (a === '--version') return argv.length === 2
+    if (a === 'auth') return b === 'status'
+    if (a !== 'api') return false
+    if (b === 'user' || b === 'user/orgs') return true
+    return b === 'graphql' && argv.some((x) => x.startsWith('query=query'))
+  }
+  for (const argv of run.calls) {
+    expect(readOnly(argv)).toBe(true)
+    expect(argv.some((x) => /mutation/i.test(x))).toBe(false)
+  }
+})
