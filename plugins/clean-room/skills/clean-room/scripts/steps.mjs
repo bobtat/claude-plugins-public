@@ -87,6 +87,21 @@ export function stuck(run) {
   return null;
 }
 
+/**
+ * Reads only. An alternative that is written although the guard stamped no spawn of its agent, or no read of its
+ * task: the hook did not run for that agent. The record would be void whatever follows, so nothing more is spawned.
+ * A replay's alternatives are copied in and were never spawned.
+ * @returns {string | null}
+ */
+export function unguarded(run) {
+  if (run.replay !== null) return null;
+  for (const {n} of alternativesWritten(run)) {
+    const missing = ['spawn', 'read'].map(kind => `alternative-${n}.${kind}`).find(name => !hasStamp(run, name));
+    if (missing) return `the guard left no ${missing} stamp for alternative-${n}.md, so isolation cannot be shown`;
+  }
+  return null;
+}
+
 // The output of an agent that went through the guard and has not written. The files cannot say
 // whether that agent has returned or is still at work.
 function awaited(run, {k, wantsMore}) {
@@ -173,6 +188,8 @@ export function writePacket(run, order, again = true) {
 export function nextStep(run, {order} = {}) {
   if (!exists(run, 'brief.md')) throw new Refusal('run extract first');
   if (!exists(run, 'original.md')) throw new Refusal(run.kind === 'plan' ? 'run outline first' : 'run extract first');
+  const bare = unguarded(run);
+  if (bare !== null) throw new Refusal(`${bare}; the check is void and no other agent is spawned: run record --failed`);
   const reason = stuck(run);
   const {written, k, wantsMore} = position(run);
   if (reason !== null) {
