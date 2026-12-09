@@ -40,6 +40,10 @@ export function ownedByUs(dir, uid = process.getuid?.()) {
  */
 export function canon(p, relativeTo) {
   const given = String(p);
+  // Read, Grep and Glob trim a path and expand a leading ~ before they open it, so the string judged here
+  // would not be the file that is opened.
+  if (given !== given.trim()) throw new Refusal('a path that starts or ends with a space');
+  if (given.startsWith('~')) throw new Refusal('a path that starts with ~');
   // A network-style path to a local file never resolves to its drive-letter form,
   // so it could not be compared with an excluded path.
   if (/^[\\/]{2}/.test(given)) throw new Refusal(`network or device path: ${given}`);

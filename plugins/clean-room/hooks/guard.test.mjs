@@ -328,3 +328,28 @@ test('a path with an accented letter is judged whole however the hook input arri
   const reason = JSON.parse(out).hookSpecificOutput.permissionDecisionReason;
   assert.match(reason, /résumé\.md is out of bounds/); assert.doesNotMatch(reason, /�/);
 });
+test('a path or a pattern padded with space, or starting with ~, is refused: the tools trim and expand it before they open it', () => {
+  const e = setup(); e.spawned('alternative-1');
+  const src = path.join(e.repo, 'src');
+  for (const file_path of [' ' + e.spec, e.spec + ' ', '\u00a0' + e.spec, '\u2003' + e.spec, ' ' + path.join(e.repo, '.git/HEAD'), '~/notes/x.md', '~']) {
+    assert.match(e.designer('Read', {file_path}).reason ?? '', /space|~/, JSON.stringify(file_path));
+  }
+  for (const tool of ['Grep', 'Glob']) {
+    for (const p of [' ' + path.join(e.repo, 'docs/superpowers'), ' ' + src, src + '\u00a0', '~/x']) assert.match(e.designer(tool, {pattern: 'x', path: p}).reason ?? '', /space|~/, `${tool} ${JSON.stringify(p)}`);
+  }
+  for (const pattern of [' ' + canon(path.join(e.repo, 'docs')) + '/**', '~/**', '**/*.js ', '\u00a0src/**']) {
+    assert.match(e.designer('Glob', {pattern, path: src}).reason ?? '', /space|~/, JSON.stringify(pattern));
+  }
+  // A space or a ~ inside a path is an ordinary character, and so is a space at either end of what a search looks for.
+  assert.deepEqual(e.designer('Read', {file_path: path.join(e.repo, 'src/my file~1.js')}), {action: 'pass'});
+  assert.deepEqual(e.designer('Grep', {pattern: ' export ', path: src}), {action: 'pass'});
+});
+test('a Git Bash spelling of a drive path is refused: the tools open the drive path for it, and the path rules cannot tell which', {skip: process.platform !== 'win32'}, () => {
+  const e = setup(); e.spawned('alternative-1');
+  const posix = p => canon(p).replace(/^([A-Za-z]):/, (_, d) => '/' + d.toLowerCase());
+  for (const p of [e.spec, path.join(e.repo, 'src/widgets.js'), path.join(e.repo, '.git/HEAD')]) assert.equal(e.designer('Read', {file_path: posix(p)}).action, 'deny', p);
+  for (const tool of ['Grep', 'Glob']) {
+    for (const p of [path.join(e.repo, 'docs/superpowers'), e.repo, path.join(e.repo, 'src')]) assert.equal(e.designer(tool, {pattern: '*', path: posix(p)}).action, 'deny', `${tool} ${p}`);
+  }
+  assert.equal(e.designer('Glob', {pattern: posix(path.join(e.repo, 'docs')) + '/**', path: path.join(e.repo, 'src')}).action, 'deny');
+});
