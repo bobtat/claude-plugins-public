@@ -1,5 +1,6 @@
 import type { Config } from './config'
-import type { Clock, Kv, Notify, Run } from './deps'
+import { keptEvery } from './deps'
+import type { Clock, Kept, Kv, Notify, Run } from './deps'
 import {
   classifyGhError, loginArgv, parsePrState, parseSearch, partialDetail, prStateArgv, searchArgv, versionArgv,
 } from './github'
@@ -17,13 +18,15 @@ export interface WatcherDeps {
 }
 
 type Me = { holder: string; generation: number }
-type Mutex = { chain: Promise<void>; queued: number }
+// `ticking` lives here, not on the watcher, so a tick left over from before a stop
+// and start can neither block the new run's ticks nor clear its flag.
+type Mutex = { chain: Promise<void>; ticking: boolean }
 type Timer = { cancel(): void }
 type Begun = { ok: true } | { ok: false; holder: { machine: string; startedAt: number } | null }
 
 const MAX_PAGES = 10
 const SEARCH_TIMEOUT_MS = 60_000
-// stop() waits for a start in progress, so the version check must not hang.
+// The first poll waits for it.
 const VERSION_TIMEOUT_MS = 10_000
 const MAX_BACKOFF_MS = 30 * 60_000
 const LOOKUPS_PER_POLL = 10
@@ -31,7 +34,7 @@ const LOOKUP_EVERY_MS = 60 * 60_000
 const SUMMARY_OVER = 3
 const LOGIN = /^[A-Za-z0-9-]{1,39}$/
 
-const newMutex = (): Mutex => ({ chain: Promise.resolve(), queued: 0 })
+const newMutex = (): Mutex => ({ chain: Promise.resolve(), ticking: false })
 const healthy = (): Health => ({ saveFailedAt: null, notifyFailing: false, tookOver: false })
 
 function hhmm(ms: number): string {
@@ -61,14 +64,15 @@ export class Watcher {
   private readonly cfg: Config
   private running = false
   private gen: number | null = null
-  private timers: { beat: Timer | null; tick: Timer | null } = { beat: null, tick: null }
+  private timers: { beat: Kept | null; tick: Timer | null } = { beat: null, tick: null }
   // Replaced on every start, so a tick left over from an earlier run never blocks the new one.
   private mutex: Mutex = newMutex()
   private beating: Promise<void> | null = null
   private beginning: Promise<Begun> | null = null
   private lastTickStartedAt = 0
   private state: Health = healthy()
-  private ghMissing = false
+  // Null until the first poll of a run asks gh.
+  private ghMissing: boolean | null = null
   private readonly logins = new Map<string, string>()
   // Items raised by a save that was refused; sent once a save succeeds, since a refused
   // write may still have landed and then no later poll raises them again.
@@ -164,9 +168,10 @@ export class Watcher {
     const { kv, clock } = this.deps
     let now: number
     let taken: Awaited<ReturnType<typeof takeLock>>
+    // Only the store is touched here: stop() waits for a start in progress, and a
+    // session's end gives its hooks little time, so gh is first asked on the first poll.
     try {
       now = await clock.now()
-      this.ghMissing = !(await this.ghFound())
       taken = await takeLock(kv, { holder: this.deps.holder, sessionId: this.deps.sessionId, machine: this.deps.machine }, now)
     } catch {
       return { ok: false, holder: null }
@@ -176,13 +181,25 @@ export class Watcher {
     this.running = true
     this.mutex = newMutex()
     this.beating = null
+    this.ghMissing = null
     // Items owed by an earlier run may since have been sent by another watcher.
     this.owed.clear()
     this.lastTickStartedAt = now
-    this.timers.beat = clock.every(HEARTBEAT_MS, () => void this.heartbeat())
-    this.armTick()
+    try {
+      this.timers.beat = keptEvery(clock, HEARTBEAT_MS, now, () => this.onBeat())
+      this.armTick()
+    } catch {
+      const gen = taken.generation
+      this.halt()
+      await releaseLock(kv, this.me(gen))
+      return { ok: false, holder: null }
+    }
     this.onTick()
     return { ok: true }
+  }
+
+  private onBeat(): void {
+    void this.heartbeat()
   }
 
   private async ghFound(): Promise<boolean> {
@@ -212,11 +229,12 @@ export class Watcher {
     this.state.tookOver = true
   }
 
-  // Never throws: timer callbacks have nowhere to report to.
+  // Never throws or rejects: timer callbacks have nowhere to report to.
   private heartbeat(): Promise<void> {
     if (this.beating) return this.beating
     if (!this.running || this.gen === null) return Promise.resolve()
     const me = this.me(this.gen)
+    // Never rejects: every step is inside the try.
     const run = (async () => {
       try {
         const now = await this.deps.clock.now()
@@ -226,22 +244,24 @@ export class Watcher {
         if (this.current(me) && now - this.lastTickStartedAt >= 2 * this.cfg.pollMinutes * 60_000) {
           this.lastTickStartedAt = now
           this.armTick()
+          this.onTick()
         }
       } catch {
         // The next heartbeat tries again.
-      } finally {
-        this.beating = null
       }
     })()
     this.beating = run
+    // Not a finally inside run: a body that ends before its first await would clear
+    // the flag before it is set. Only this run's own flag is cleared, since a stop
+    // and start may have begun another beat meanwhile.
+    void run.then(() => {
+      if (this.beating === run) this.beating = null
+    })
     return run
   }
 
   private exclusive(mutex: Mutex, job: () => Promise<void>): Promise<void> {
-    mutex.queued++
-    const run = mutex.chain.then(job).catch(() => {}).finally(() => {
-      mutex.queued--
-    })
+    const run = mutex.chain.then(job).catch(() => {})
     mutex.chain = run
     return run
   }
@@ -249,20 +269,31 @@ export class Watcher {
   private onTick(): void {
     if (!this.running || this.gen === null) return
     const mutex = this.mutex
-    if (mutex.queued > 0) {
+    // Only a tick skips a tick: a dismissal queued ahead of it delays it instead.
+    if (mutex.ticking) {
       // A skipped tick still shows the timer is alive.
       void Promise.resolve().then(() => this.deps.clock.now()).then((now) => {
         this.lastTickStartedAt = now
       }, () => {})
       return
     }
+    mutex.ticking = true
     const me = this.me(this.gen)
     const beating = this.heartbeat()
     void this.exclusive(mutex, async () => {
       const now = await this.deps.clock.now()
       this.lastTickStartedAt = now
+      if (this.current(me)) {
+        try {
+          this.timers.beat?.check(now)
+        } catch {
+          // The next tick tries again.
+        }
+      }
       await beating
       if (this.current(me)) await this.tick(me, now)
+    }).then(() => {
+      mutex.ticking = false
     })
   }
 
@@ -279,7 +310,7 @@ export class Watcher {
     let s = read.state
     for (const { r } of requests) s = applyDismiss(s, r, now)
 
-    if (this.ghMissing) this.ghMissing = !(await this.ghFound())
+    if (this.ghMissing !== false) this.ghMissing = !(await this.ghFound())
     const raised: Item[] = []
     for (const host of this.cfg.hosts) {
       if (this.ghMissing) {
