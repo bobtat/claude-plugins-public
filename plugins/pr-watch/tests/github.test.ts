@@ -111,9 +111,9 @@ test('parseSearch maps a node to a snapshot', () => {
 })
 
 test('parseSearch lower-cases the host in the key and keeps the title raw', () => {
-  const r = parseSearch('GHE.Example.Test', 'me', searchPage([prNode({ title: '  <b>x</b>‮  ' })], null))!
+  const r = parseSearch('GHE.Example.Test', 'me', searchPage([prNode({ title: '  <b>x</b>\u202e  ' })], null))!
   expect(r.prs[0]!.key).toBe('ghe.example.test/acme/api#7')
-  expect(r.prs[0]!.title).toBe('  <b>x</b>‮  ')
+  expect(r.prs[0]!.title).toBe('  <b>x</b>\u202e  ')
 })
 
 test('maps ERROR to FAILURE and a missing rollup to NONE', () => {

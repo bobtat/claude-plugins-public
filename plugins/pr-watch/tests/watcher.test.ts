@@ -1,4 +1,5 @@
 import { expect, test } from 'claude-code/testing'
+import type { PluginOptions } from 'claude-code'
 
 import { parseConfig } from '../hooks/config'
 import type { Config } from '../hooks/config'
@@ -82,7 +83,7 @@ async function minutes(clock: { advance(ms: number): Promise<void> }, n: number)
   }
 }
 
-const config = (options: Record<string, unknown> = {}): Config => parseConfig(options)
+const config = (options: PluginOptions = {}): Config => parseConfig(options)
 
 function make(o: { kv?: Kv; run?: ReturnType<typeof gh>; clock?: Clock; notify?: Notify; holder?: string; machine?: string; cfg?: Config } = {}) {
   const deps = {
