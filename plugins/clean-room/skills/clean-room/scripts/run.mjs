@@ -327,7 +327,7 @@ function readLock(file) {
 const alternativeFiles = dir =>
   fs.readdirSync(dir).filter(n => /^alternative-\d+\.md$/.test(n)).sort((a, b) => parseInt(a.slice(12), 10) - parseInt(b.slice(12), 10));
 
-const sleep = ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+export const sleep = ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 
 /** @returns {Run} */
 export function initRun({target, cwd, alternatives, root = runsRoot(), now = new Date(), rebuild, replay, pause = sleep}) {

@@ -208,6 +208,16 @@ test('the note goes through the script and only after the record exists', () => 
   assert.match(after, /### Previously considered\n\nAlternative 1 was not considered\.\n\n### Factual corrections\n\nAlternative 2 names/);
   assert.equal(e.run(['note', dir], 'x').status, 2);
 });
+test('a forced order that an earlier key already settled otherwise is refused, not dropped', () => {
+  const e = setup();
+  const first = e.designRun(); e.judged(first, 'alternative-1'); ok(e.run(['record', first]));
+  const dir = e.start(e.spec, '--replay', first);
+  ok(e.run(['packet', dir, '--order', 'alternative-2,original,alternative-1']));
+  fs.rmSync(path.join(dir, 'packet.md'));
+  const r = e.run(['packet', dir, '--order', 'original,alternative-1,alternative-2']);
+  assert.equal(r.status, 2); assert.match(r.stderr, /already has the order alternative-2,original,alternative-1/);
+  ok(e.run(['packet', dir, '--order', 'alternative-2,original,alternative-1']));
+});
 test('a replay judges a finished check again in a forced order and records in its own directory', () => {
   const e = setup();
   const first = e.designRun(); e.judged(first, 'alternative-1'); ok(e.run(['record', first]));

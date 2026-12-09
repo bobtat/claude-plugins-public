@@ -182,6 +182,12 @@ function packet(args) {
   if (run.replay === null) throw new Refusal('packet --order is only for a replay of a finished check');
   if (has(run, 'packet.md')) throw new Refusal('the packet is already built');
   if (!readyForJudge(run)) throw new Refusal('the alternatives are not all in; run next');
+  // A key left without its packet keeps its own order, and a trial must not be scored under an order it did not have.
+  if (has(run, 'key.json')) {
+    let kept = null;
+    try { kept = Object.values(JSON.parse(readText(inRun(run, 'key.json')))).join(','); } catch { /* writePacket deals with a key that cannot be read */ }
+    if (kept !== null && kept !== order.join(',')) throw new Refusal(`the key already has the order ${kept}`);
+  }
   writePacket(run, order);
 }
 

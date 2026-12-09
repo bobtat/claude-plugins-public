@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {initRun, stamp} from './run.mjs';
 import {stepName, outputFile, taskFile, agentFor, promptFor, stepFromPrompt, taskText, spawnedStep, stuck, nextStep, writePacket} from './steps.mjs';
 import {makeRepo, tmp, alt, judgement, agentRan, reEscape} from './fixtures.mjs';
@@ -151,4 +153,61 @@ test('an agent that was spawned and never read its task can be spawned once more
   assert.throws(() => nextStep(run), e => e.message.includes('has not read its task') && e.message.includes(`spawn ${agent} once more with the same prompt: ${prompt}`));
   stamp(run, 'alternative-1.spawn-2');
   assert.throws(() => nextStep(run), /alternative-1\.md is not written yet\..*run record --failed$/);
+});
+
+// The packet shows each approach under the label its key gives it, in the key's order.
+const packetFollowsKey = run => {
+  const key = JSON.parse(fs.readFileSync(path.join(run.dir, 'key.json'), 'utf8'));
+  const packet = fs.readFileSync(path.join(run.dir, 'packet.md'), 'utf8');
+  const titles = [...packet.matchAll(/^===== \[\w+\] (?!END )(.+) =====$/gm)].map(m => m[1]);
+  assert.deepEqual(titles, ['BRIEF', ...Object.keys(key).map(l => l.toUpperCase())]);
+  const original = Object.keys(key).find(l => key[l] === 'original').toUpperCase();
+  const section = packet.slice(packet.indexOf(`] ${original} =====`), packet.indexOf(`] END ${original} =====`));
+  assert.match(section, /A streaming writer in/);
+  return key;
+};
+const readyForPacket = () => {
+  const run = extracted();
+  agentRan(run.dir, 'alternative-1', alt(1)); agentRan(run.dir, 'alternative-2', alt(2));
+  return run;
+};
+test('a packet whose writer stopped after the key is built again, in the key\'s order', () => {
+  const run = readyForPacket();
+  writePacket(run, ['alternative-2', 'original', 'alternative-1']);
+  const key = fs.readFileSync(path.join(run.dir, 'key.json'), 'utf8');
+  fs.rmSync(path.join(run.dir, 'packet.md'));
+  nextStep(run);
+  assert.equal(fs.readFileSync(path.join(run.dir, 'key.json'), 'utf8'), key);
+  assert.deepEqual(Object.values(packetFollowsKey(run)), ['alternative-2', 'original', 'alternative-1']);
+  assert.deepEqual(fs.readdirSync(run.dir).filter(f => f.includes('.tmp')), []);
+});
+test('a key its writer left empty is taken to be in progress at first, and replaced once it is old', () => {
+  const run = readyForPacket();
+  const key = path.join(run.dir, 'key.json');
+  fs.writeFileSync(key, '');
+  assert.throws(() => nextStep(run), /packet is being built; run next again/);
+  assert.equal(fs.existsSync(path.join(run.dir, 'packet.md')), false);
+  const old = new Date(Date.now() - 10_000); fs.utimesSync(key, old, old);
+  nextStep(run);
+  packetFollowsKey(run);
+});
+test('a key that no longer fits the alternatives is refused, not guessed at', () => {
+  const run = readyForPacket();
+  fs.writeFileSync(path.join(run.dir, 'key.json'), JSON.stringify({'Approach A': 'original', 'Approach B': 'alternative-1'}));
+  assert.throws(() => nextStep(run), /key\.json does not fit the alternatives; run record --failed/);
+});
+test('two next commands at once leave one key and the packet that goes with it', async () => {
+  const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cleanroom.mjs');
+  for (let round = 0; round < 4; round++) {
+    const run = readyForPacket();
+    const one = () => new Promise(resolve => {
+      const child = spawn(process.execPath, [cli, 'next', run.dir], {cwd: run.repo, stdio: ['ignore', 'pipe', 'pipe']});
+      let out = ''; child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { out += d; });
+      child.on('close', code => resolve({code, out}));
+    });
+    const results = await Promise.all([one(), one(), one()]);
+    for (const r of results) assert.ok(r.code === 0 || /packet is being built/.test(r.out), r.out);
+    assert.ok(results.some(r => r.code === 0));
+    packetFollowsKey(run);
+  }
 });
