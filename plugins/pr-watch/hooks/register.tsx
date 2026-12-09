@@ -5,8 +5,8 @@ import { runCommand } from './commands'
 import type { CommandContext } from './commands'
 import { parseConfig } from './config'
 import type { Config } from './config'
-import { clockFrom, kvFrom, runFrom } from './deps'
-import type { Run } from './deps'
+import { clockFrom, keptEvery, kvFrom, runFrom } from './deps'
+import type { Kept, Run } from './deps'
 import { emptyState } from './items'
 import { makeNotify } from './notify'
 import { peekLock, peekState } from './store'
@@ -25,7 +25,7 @@ const holderAtom = atom({ plugin: 'pr-watch', key: 'holder' } as const, '', { sh
 const NO_VIEW: PrWatchView = { state: emptyState(), lock: null, health: null }
 const viewAtom = atom({ plugin: 'pr-watch', key: 'view' } as const, NO_VIEW, { shape: 'view-1' })
 
-interface App { ctx: CommandContext; watcher: Watcher; run: Run; platform: string; refresh: () => Promise<void>; timer: { cancel(): void } }
+interface App { ctx: CommandContext; watcher: Watcher; run: Run; platform: string; refresh: () => Promise<void>; timer: Kept }
 
 const hex16 = (): string => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('')
 
@@ -65,7 +65,7 @@ async function toastScript($: EngineInterface, run: Run, platform: string): Prom
   return out?.exitCode === 0 ? out.stdout.trim() : ''
 }
 
-async function boot($: EngineInterface, cfg: Config): Promise<App> {
+async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Promise<App> {
   const kv = kvFrom($)
   const run = runFrom($)
   const clock = clockFrom($)
@@ -81,14 +81,21 @@ async function boot($: EngineInterface, cfg: Config): Promise<App> {
 
   let lastView = ''
   let lastCount: number | null = null
+  let timer: Kept | null = null
   // The only writer of the status line. Never throws: a timer has nowhere to report to.
   const refreshOnce = async () => {
     try {
       const [state, lock, now] = await Promise.all([peekState(kv), peekLock(kv), $.clock.now()])
+      try {
+        timer?.check(now)
+      } catch {
+        // The next refresh tries again.
+      }
       const health = isWatcher() ? watcher.health() : null
       $.ui.status(statusText(state, lock, health, now, cfg.pollMinutes))
       const view: PrWatchView = { state, lock, health }
-      const json = JSON.stringify(view)
+      // The heartbeat moves every minute and the panel does not show it.
+      const json = JSON.stringify({ ...view, lock: lock && { ...lock, heartbeat: 0 } })
       if (json !== lastView) {
         // $.state may refuse a value this size; the status line is set already, and the next tick retries.
         try {
@@ -117,32 +124,43 @@ async function boot($: EngineInterface, cfg: Config): Promise<App> {
     now: () => $.clock.now(),
   }
   const lock = await peekLock(kv)
-  if (lock !== null && lock.holder === holder && !lock.released) void watcher.resume().then(refresh)
+  // A session that ended while this ran must not take the watch back.
+  if (!ended() && lock !== null && lock.holder === holder && !lock.released) {
+    void watcher.resume().then(refresh, () => {})
+  }
   await refresh()
-  const timer = $.clock.every(VIEW_MS, () => void refresh())
+  timer = keptEvery(clock, VIEW_MS, await $.clock.now(), () => void refresh())
   return { ctx, watcher, run, platform, refresh, timer }
 }
 
 export const register: Register = (on, options) => {
   const cfg = parseConfig(options)
   let app: App | null = null
+  let ended = false
+
+  const close = async (a: App) => {
+    a.timer.cancel()
+    await attempt(() => a.watcher.stop(), '')
+  }
 
   on('session.start', async ($, e, next) => {
+    ended = false
     await $.command.register({
       name: 'pr-watch',
       description: 'Watch the pull requests you author: start, stop, status, dismiss <owner/repo#N>, setup',
       argumentHint: '[start|stop|status|dismiss <ref>|setup]',
     })
-    app = await attempt(() => boot($, cfg), null)
+    app = await attempt(() => boot($, cfg, () => ended), null)
+    if (app && ended) await close(app)
     return next(e)
   })
 
   on('session.end', async ($, e, next) => {
     // After /clear or a resume the process and this module go on under a new
     // session id with no session.start, so the watcher keeps running.
-    if (app && e.reason !== 'clear' && e.reason !== 'resume') {
-      app.timer.cancel()
-      await attempt(() => app!.watcher.stop(), '')
+    if (e.reason !== 'clear' && e.reason !== 'resume') {
+      ended = true
+      if (app) await close(app)
     }
     return next(e)
   })

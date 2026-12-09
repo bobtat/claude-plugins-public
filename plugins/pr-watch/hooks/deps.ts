@@ -16,6 +16,39 @@ export type Notice = { items: Item[] } | { summaryPrs: number } | { test: true }
 export interface NotifyResult { ok: boolean; failures: { channel: string; exitCode: number | null; stderrLine: string }[] }
 export type Notify = (n: Notice) => Promise<NotifyResult>
 
+export interface Kept { check(now: number): boolean; cancel(): void }
+
+// $.clock.every can end without a word (a refused period, d.ts 4987). A caller that
+// runs anyway calls check(), which arms the timer again once it has missed two periods.
+// keptEvery and check throw when clock.every does.
+export function keptEvery(clock: Clock, ms: number, now: number, fn: () => void): Kept {
+  let last = now
+  let cancelled = false
+  let handle: { cancel(): void } | null = null
+  const arm = () => {
+    handle?.cancel()
+    handle = clock.every(ms, () => {
+      void Promise.resolve().then(() => clock.now()).then((t) => {
+        last = t
+      }, () => {})
+      fn()
+    })
+  }
+  arm()
+  return {
+    check(t) {
+      if (cancelled || t - last < 2 * ms) return false
+      last = t
+      arm()
+      return true
+    },
+    cancel() {
+      cancelled = true
+      handle?.cancel()
+    },
+  }
+}
+
 export function kvFrom($: EngineInterface): Kv {
   return {
     get: (key) => $.store.get(key),

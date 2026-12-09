@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { LOCK_KEY, STATE_KEY } from '../hooks/store'
 import type { Lock } from '../hooks/types'
-import { command, desk, item, lock, memoryKv, MIN, record, startSession, storeOver, T0, watchState } from './support'
+import { command, desk, gate, item, lock, memoryKv, MIN, record, startSession, storeOver, T0, watchState } from './support'
 
 const K7 = 'github.com/acme/api#7'
 const K8 = 'github.com/acme/api#8'
@@ -176,6 +176,54 @@ test('register: a reload resumes the lock with the same holder', async ($, on) =
   await clock.settle()
 
   expect(lockOf(kv)).toMatchObject({ holder, generation: 4, sessionId: 's-new', machine: 'box-1', released: false })
+})
+
+test('register: the view is saved again only when more than the heartbeat changed', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  let views = 0
+  on('state.set', async (_$, e, next) => {
+    if (e.key === 'view') views++
+    return next(e)
+  })
+  const kv = memoryKv()
+  kv.seed(STATE_KEY, watchState([record()], []))
+  kv.seed(LOCK_KEY, lock({ heartbeat: T0 }))
+  storeOver(on, kv)
+  desk(on)
+  await startSession($)
+  expect(views).toBe(1)
+
+  kv.seed(LOCK_KEY, lock({ heartbeat: T0 + 10_000 }))
+  await clock.advance(VIEW_MS)
+  expect(views).toBe(1)
+  kv.seed(STATE_KEY, watchState([record()], [item(K7)], { lastPoll: T0 + 20_000 }))
+  await clock.advance(VIEW_MS)
+  expect(views).toBe(2)
+})
+
+test('register: a session that ends while it boots does not resume the watch', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const holder = '0123456789abcdef'
+  const held = gate()
+  on('state.get', async (_$, e, next) => {
+    if (e.key !== 'holder') return next(e)
+    await held.promise
+    return { value: { value: { shape: 'holder-1', value: holder }, version: 1 } }
+  })
+  const kv = memoryKv()
+  kv.seed(LOCK_KEY, lock({ holder, generation: 3, sessionId: 's-old', heartbeat: T0 - 2 * MIN }))
+  storeOver(on, kv)
+  const d = desk(on)
+  const starting = startSession($)
+  await clock.settle()
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: 's1', resume: { id: 's1' } })
+  held.open()
+  await starting
+  await clock.settle()
+  expect(lockOf(kv)).toMatchObject({ holder, generation: 3, sessionId: 's-old' })
+  const shown = d.status.length
+  await clock.advance(2 * VIEW_MS)
+  expect(d.status.length).toBe(shown)
 })
 
 test('register: a lock another holder keeps is not resumed', async ($, on) => {

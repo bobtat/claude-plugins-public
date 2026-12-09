@@ -3,6 +3,7 @@ import type { PluginOptions } from 'claude-code'
 
 import { parseConfig } from '../hooks/config'
 import type { Config } from '../hooks/config'
+import { keptEvery } from '../hooks/deps'
 import type { Clock, Kv, Notice, Notify } from '../hooks/deps'
 import { addRequest, LOCK_KEY, REQUEST_PREFIX, STATE_KEY } from '../hooks/store'
 import type { Item, Lock, WatchState } from '../hooks/types'
@@ -332,7 +333,7 @@ test('resume survives a version change during a reload', async () => {
   expect(a.health().tookOver).toBe(true)
 })
 
-test('a stopped tick timer is re-armed by the heartbeat', async () => {
+test('a stopped tick timer is re-armed by the heartbeat and polls at once', async () => {
   const kv = memoryKv()
   const clock = handles(fakeClock(T0))
   const run = gh()
@@ -345,12 +346,171 @@ test('a stopped tick timer is re-armed by the heartbeat', async () => {
   await clock.advance(1 * MIN)
   await flush()
   expect(clock.timers.filter((t) => t.ms === 5 * MIN)).toHaveLength(2)
-  await clock.advance(5 * MIN)
-  await flush()
   expect(searches(run)).toHaveLength(2)
   await clock.advance(5 * MIN)
   await flush()
   expect(searches(run)).toHaveLength(3)
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(searches(run)).toHaveLength(4)
+})
+
+test('an apply waiting in the queue does not cancel a poll', async () => {
+  const base = memoryKv()
+  const held = gate()
+  let holding = false
+  const kv: Kv = {
+    ...base,
+    async keys() {
+      if (holding) await held.promise
+      return base.keys()
+    },
+  }
+  const clock = fakeClock(T0)
+  const run = gh()
+  const w = make({ kv, clock, run })
+  await w.start()
+  await flush()
+  expect(searches(run)).toHaveLength(1)
+  holding = true
+  void w.applyRequestsSoon()
+  await flush()
+  await clock.advance(5 * MIN)
+  await flush()
+  holding = false
+  held.open()
+  await flush()
+  expect(searches(run)).toHaveLength(2)
+  expect(stateOf(base).lastPoll).toBe(T0 + 5 * MIN)
+})
+
+test('a heartbeat whose clock throws at once keeps beating', async () => {
+  const kv = memoryKv()
+  const inner = fakeClock(T0)
+  let throwOnce = false
+  const clock = {
+    now() {
+      if (throwOnce) {
+        throwOnce = false
+        throw new Error('clock: refused')
+      }
+      return inner.now()
+    },
+    every: inner.every,
+    advance: inner.advance,
+  }
+  const w = make({ kv, clock })
+  await w.start()
+  await flush()
+  throwOnce = true
+  await clock.advance(MIN)
+  await flush()
+  await clock.advance(MIN)
+  await flush()
+  expect(lockOf(kv).heartbeat).toBe(T0 + 2 * MIN)
+  expect(w.isRunning()).toBe(true)
+})
+
+test('a beat from before a stop and start does not disturb the new run', async () => {
+  const base = memoryKv()
+  const held = gate()
+  let hold = false
+  const kv: Kv = {
+    ...base,
+    async set(key, value, ifVersion) {
+      if (hold && key === LOCK_KEY) {
+        hold = false
+        await held.promise
+      }
+      return base.set(key, value, ifVersion)
+    },
+  }
+  const clock = fakeClock(T0)
+  const w = make({ kv, clock })
+  await w.start()
+  await flush()
+  hold = true
+  await clock.advance(MIN)
+  await flush()
+  expect(await w.stop()).toBe('Stopped watching.')
+  expect(await w.start()).toBe('Watching github.com; the first poll is running.')
+  await flush()
+  held.open()
+  await flush()
+  await minutes(clock, 2)
+  expect(w.isRunning()).toBe(true)
+  expect(w.health().tookOver).toBe(false)
+  expect(lockOf(base)).toMatchObject({ holder: 'h1', generation: 2, heartbeat: T0 + 3 * MIN, released: false })
+})
+
+test('keptEvery re-arms a timer that ended without a word once two periods pass', async () => {
+  const clock = handles(fakeClock(T0))
+  let fired = 0
+  const kept = keptEvery(clock, MIN, T0, () => void fired++)
+  await minutes(clock, 2)
+  expect(fired).toBe(2)
+  expect(kept.check(T0 + 2 * MIN)).toBe(false)
+  clock.timers[0]!.cancel()
+  await minutes(clock, 1)
+  expect(kept.check(T0 + 3 * MIN)).toBe(false)
+  await minutes(clock, 1)
+  expect(kept.check(T0 + 4 * MIN)).toBe(true)
+  expect(clock.timers).toHaveLength(2)
+  await minutes(clock, 2)
+  expect(fired).toBe(4)
+  kept.cancel()
+  await minutes(clock, 2)
+  expect(fired).toBe(4)
+  expect(kept.check(T0 + 20 * MIN)).toBe(false)
+})
+
+test('a silent heartbeat timer is re-armed by the next tick', async () => {
+  const kv = memoryKv()
+  const clock = handles(fakeClock(T0))
+  const w = make({ kv, clock })
+  await w.start()
+  await flush()
+  clock.timers.find((t) => t.ms === MIN)!.cancel()
+  await minutes(clock, 5)
+  expect(clock.timers.filter((t) => t.ms === MIN)).toHaveLength(2)
+  await minutes(clock, 1)
+  expect(lockOf(kv).heartbeat).toBe(T0 + 6 * MIN)
+})
+
+test('start and stop do not wait for gh', async () => {
+  const held = gate()
+  const { kv, w } = world({ version: () => held.promise.then(() => ({ stdout: 'gh version 2.60.0\n' })) })
+  let said: string | null = null
+  void w.start().then((r) => {
+    said = r
+  })
+  await flush()
+  expect(said).toBe('Watching github.com; the first poll is running.')
+  let stopped: string | null = null
+  void w.stop().then((r) => {
+    stopped = r
+  })
+  await flush()
+  expect(stopped).toBe('Stopped watching.')
+  expect(lockOf(kv).released).toBe(true)
+  held.open()
+  await flush()
+  expect(kv.peek(STATE_KEY)).toBeUndefined()
+})
+
+test('timers that cannot be armed give the lock back', async () => {
+  const kv = memoryKv()
+  const inner = fakeClock(T0)
+  const clock: Clock = {
+    now: inner.now,
+    every() {
+      throw new Error('clock: refused')
+    },
+  }
+  const w = make({ kv, clock })
+  expect(await w.start()).toBe('Couldn\'t take the watch lock; try again.')
+  expect(w.isRunning()).toBe(false)
+  expect(lockOf(kv).released).toBe(true)
 })
 
 test('a woken old watcher writes nothing and reports took over', async () => {
@@ -546,7 +706,8 @@ test('gh missing is reported once, a timeout is not called missing', async () =>
   await clock.advance(5 * MIN)
   await flush()
   expect(stateOf(kv).errors).toEqual(first)
-  expect(run.calls.filter((a) => a[1] === '--version')).toHaveLength(3)
+  // Asked on each poll while missing, never by start itself.
+  expect(run.calls.filter((a) => a[1] === '--version')).toHaveLength(2)
   expect(run.calls.filter((a) => a[1] !== '--version')).toHaveLength(0)
 
   const t = world({ login: () => 'reject' })
