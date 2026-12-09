@@ -146,3 +146,19 @@ test('parseConfig drops hosts that start with a dash', () => {
   expect(parseConfig({ hosts: '--hostname ghe.example.test -x' }).hosts).toEqual(['ghe.example.test'])
   expect(parseConfig({ hosts: '--paginate' }).hosts).toEqual(['github.com'])
 })
+
+test('parseConfig caps pollMinutes at one day', () => {
+  // Timers over 2^31-1 ms fire at once, which would turn a long pause into a tight loop.
+  expect(parseConfig({ pollMinutes: 1e12 }).pollMinutes).toBe(1440)
+  expect(parseConfig({ pollMinutes: '40000' }).pollMinutes).toBe(1440)
+  expect(parseConfig({ pollMinutes: 1440 }).pollMinutes).toBe(1440)
+  expect(parseConfig({ pollMinutes: Infinity }).pollMinutes).toBe(5)
+})
+
+test('parseConfig keeps only host names made of letters, digits, dots and dashes', () => {
+  // The Kelvin sign lower-cases to an ASCII k, so the check must come before lower-casing.
+  const odd = [`h${String.fromCodePoint(0x0131)}.test`, `${String.fromCodePoint(0x212a)}.example.test`]
+  const hosts = ['ghe.example.test/x', 'a#b', 'a_b', 'GHE2.Example.Test', ...odd].join(' ')
+  expect(parseConfig({ hosts }).hosts).toEqual(['ghe2.example.test'])
+  expect(parseConfig({ hosts: 'a/b c#1' }).hosts).toEqual(['github.com'])
+})

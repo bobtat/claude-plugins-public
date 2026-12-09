@@ -815,6 +815,35 @@ test('start in a second session reports the holder\'s machine', async () => {
   expect(lockOf(kv)).toMatchObject({ holder: 'h1', generation: 1 })
 })
 
+test('start names a hostile holder machine as one safe line', async () => {
+  const kv = memoryKv()
+  const clock = fakeClock(T0)
+  const machine = `desk${String.fromCodePoint(0x202e)}\u0007\n${'x'.repeat(200)}`
+  kv.seed(LOCK_KEY, { holder: 'h2', generation: 1, sessionId: 's-h2', machine, startedAt: T0, heartbeat: T0, released: false })
+  const reply = await make({ kv, clock }).start()
+  expect(reply).toMatch(/^Another session is watching \(desk x+…, since /)
+  expect(reply).not.toMatch(/[\u0000-\u001f‮]/)
+})
+
+test('a stored PR number that is not a positive integer is never passed to gh', async () => {
+  const { kv, clock, run, w } = world()
+  await w.start()
+  await flush()
+  const good = { ...stateOf(kv) }
+  const rec = (n: unknown) => ({
+    key: `github.com/acme/api#${String(n)}`, host: 'github.com', owner: 'acme', repo: 'api', number: n,
+    url: 'https://github.com/acme/api/pull/1', title: 't', isDraft: false, state: 'OPEN', headSha: 'a',
+    mergeable: 'MERGEABLE', decision: null, checks: 'SUCCESS', seen: '', resolved: {}, isTruncated: false,
+    firstSeen: T0, closedAt: null, lookupFailedSince: null,
+  })
+  const bad = ['@/etc/passwd', 0, -3, 1.5, 2 ** 60, '7']
+  kv.seed(STATE_KEY, { ...good, prs: Object.fromEntries(bad.map((n) => [`github.com/acme/api#${String(n)}`, rec(n)])) })
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(run.calls.filter(isLookup)).toEqual([])
+  expect(Object.keys(stateOf(kv).prs)).toHaveLength(bad.length)
+})
+
 test('a lock that cannot be taken says so', async () => {
   const kv = memoryKv()
   const clock = fakeClock(T0)

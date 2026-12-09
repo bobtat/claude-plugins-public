@@ -51,7 +51,7 @@
     "pollMinutes": {
       "type": "number",
       "title": "Poll interval (minutes)",
-      "description": "How often to ask GitHub for changes (at least 2)",
+      "description": "How often to ask GitHub for changes (at least 2, at most 1440: one day)",
       "default": 5
     },
     "quietMinutes": {
