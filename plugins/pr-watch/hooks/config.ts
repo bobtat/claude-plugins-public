@@ -37,7 +37,8 @@ function minutes(value: unknown, fallback: number, least: number): number {
 }
 
 export function parseConfig(options: PluginOptions): Config {
-  const hosts = list(options.hosts, true)
+  // A host becomes an argv element for gh, where a leading dash would read as a flag.
+  const hosts = list(options.hosts, true).filter((host) => !host.startsWith('-'))
   return {
     hosts: hosts.length > 0 ? hosts : [DEFAULT_HOST],
     include: list(options.include, false),

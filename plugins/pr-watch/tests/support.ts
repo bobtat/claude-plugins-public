@@ -116,3 +116,45 @@ export function recordingNotify(ok = true): Notify & { sent: Notice[] } {
   notify.sent = sent
   return notify
 }
+
+export interface PrNodeInput {
+  number: number; owner: string; repo: string; url: string; title: string
+  isDraft: boolean; state: string; headRefName: string; headRefOid: string; baseRefName: string
+  mergeable: string; reviewDecision: string | null
+  rollup: string | null                       // statusCheckRollup state; null for no rollup
+  reviews: object[]; reviewsTotal: number | null
+  opinionated: object[]
+  threads: object[]; threadsTotal: number | null
+  comments: object[]; commentsTotal: number | null
+  requests: object[]
+}
+
+// A search-result node as GitHub answers it; pass only what a test cares about.
+export function prNode(over: Partial<PrNodeInput> = {}): object {
+  const p: PrNodeInput = {
+    number: 7, owner: 'acme', repo: 'api', url: 'https://github.com/acme/api/pull/7', title: 'Add a thing',
+    isDraft: false, state: 'OPEN', headRefName: 'feature', headRefOid: 'abc123', baseRefName: 'main',
+    mergeable: 'MERGEABLE', reviewDecision: null, rollup: 'SUCCESS',
+    reviews: [], reviewsTotal: null, opinionated: [], threads: [], threadsTotal: null, comments: [], commentsTotal: null,
+    requests: [],
+    ...over,
+  }
+  return {
+    number: p.number, url: p.url, title: p.title, isDraft: p.isDraft, state: p.state,
+    headRefName: p.headRefName, headRefOid: p.headRefOid, baseRefName: p.baseRefName,
+    mergeable: p.mergeable, reviewDecision: p.reviewDecision,
+    repository: { name: p.repo, owner: { login: p.owner } },
+    commits: { nodes: [{ commit: { statusCheckRollup: p.rollup === null ? null : { state: p.rollup } } }] },
+    reviews: { totalCount: p.reviewsTotal ?? p.reviews.length, nodes: p.reviews },
+    latestOpinionatedReviews: { nodes: p.opinionated },
+    reviewThreads: { totalCount: p.threadsTotal ?? p.threads.length, nodes: p.threads },
+    comments: { totalCount: p.commentsTotal ?? p.comments.length, nodes: p.comments },
+    timelineItems: { nodes: p.requests },
+  }
+}
+
+export function searchPage(nodes: object[], next: string | null, issueCount = nodes.length): string {
+  return JSON.stringify({
+    data: { search: { issueCount, pageInfo: { hasNextPage: next !== null, endCursor: next }, nodes } },
+  })
+}
