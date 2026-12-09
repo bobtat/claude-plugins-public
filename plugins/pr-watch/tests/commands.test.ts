@@ -7,7 +7,8 @@ import type { Notify, NotifyResult } from '../hooks/deps'
 import { LOCK_KEY, REQUEST_PREFIX, STATE_KEY } from '../hooks/store'
 import type { Request } from '../hooks/types'
 import { Watcher } from '../hooks/watcher'
-import { fakeClock, fakeRun, item, lock, memoryKv, MIN, record, recordingNotify, T0, watchState } from './support'
+import { searchArgv } from '../hooks/github'
+import { fakeClock, fakeRun, item, lock, memoryKv, MIN, prNode, record, recordingNotify, searchPage, T0, watchState } from './support'
 import type { RunAnswer } from './support'
 
 const K7 = 'github.com/acme/api#7'
@@ -133,19 +134,47 @@ function gh(argv: string[]): RunAnswer | 'reject' {
   if (argv[1] === 'auth') return { exitCode: 1, stderr: 'You are not logged into any GitHub hosts.\n' }
   if (argv[2] === 'user/orgs' && host === 'github.com') return { stdout: 'acme\nocto-org\n' }
   if (argv[2] === 'user/orgs') return 'reject'
+  if (argv[2] === 'user' && host === 'github.com') return { stdout: 'me\n' }
+  if (argv[2] === 'graphql' && host === 'github.com') {
+    // Open PRs the stored state has not seen yet: the reply must come from this answer.
+    return { stdout: searchPage([
+      prNode({ owner: 'acme', repo: 'tools', number: 3 }),
+      prNode({ owner: 'carol', repo: 'notes', number: 1 }),
+      prNode({ owner: 'acme', repo: 'tools', number: 4 }),
+    ], null) }
+  }
   return { exitCode: 1, stderr: 'unexpected' }
 }
 
-test('setup reports logins, orgs and the repos of open PRs per host', async () => {
-  const { ctx, run } = world({ answer: gh, hosts: 'github.com ghe.example.test' })
+test('setup reports logins, orgs and the repos of open PRs from a live search', async () => {
+  const { ctx, run } = world({ answer: gh })
   const reply = await runCommand('setup', ctx)
   expect(reply).toContain('github.com: logged in as me')
   expect(reply).toContain('orgs: acme, octo-org')
-  expect(reply).toContain('include: acme/api octo-org/web')
+  expect(reply).toContain('  include: acme/tools carol/notes\n')
+  expect(reply).toContain('Test notification: sent.')
+  const search = run.calls.find((a) => a.includes('graphql'))!
+  expect(search).toEqual(searchArgv('github.com', 'me', null))
+  expect(run.calls.filter((a) => a.includes('graphql'))).toHaveLength(1)
+  expect(run.calls.every((a) => a[0] === 'gh' && ['auth', 'api'].includes(a[1]!))).toBe(true)
+  expect(run.calls.some((a) => a.join(' ').includes('mutation'))).toBe(false)
+})
+
+test('setup falls back to the stored repos when the search fails', async () => {
+  const failingSearch = (argv: string[]) => (argv[2] === 'graphql' ? { exitCode: 1, stderr: 'HTTP 502' } : gh(argv))
+  const { ctx } = world({ answer: failingSearch, hosts: 'github.com ghe.example.test' })
+  const reply = await runCommand('setup', ctx)
+  expect(reply).toContain('  include: acme/api octo-org/web (from the last poll)')
+  // No login there, so no search either; nothing stored for that host.
   expect(reply).toContain('ghe.example.test: not logged in')
   expect(reply).toContain("orgs: couldn't list")
-  expect(reply).toContain('Test notification: sent.')
-  expect(run.calls.every((a) => a[0] === 'gh' && ['auth', 'api'].includes(a[1]!))).toBe(true)
+  expect(reply).toContain("include: couldn't search, and no open PRs are recorded yet")
+})
+
+test('setup falls back when the login answer is not a login', async () => {
+  const oddLogin = (argv: string[]) => (argv[2] === 'user' ? { stdout: '-rf /\n' } : gh(argv))
+  const { ctx, run } = world({ answer: oddLogin })
+  expect(await runCommand('setup', ctx)).toContain('(from the last poll)')
   expect(run.calls.some((a) => a.includes('graphql'))).toBe(false)
 })
 

@@ -6,6 +6,9 @@ import { answered, applyDismiss, emptyState, isTrusted, itemId, nextState, prune
 import type { CommentRef, Item, PrSnapshot, PrState, WatchState } from '../hooks/types'
 import { comment, DAY, iso, MIN, snapshot, T0 } from './support'
 
+// The test runner has a console; the hooks-module typings do not declare one.
+declare const console: { log(...parts: unknown[]): void }
+
 const HOST = 'github.com'
 const KEY = 'github.com/acme/api#7'
 const cfg: Config = { ...parseConfig({}), quietMinutes: 10 }
@@ -463,10 +466,10 @@ test('unwatched PRs produce nothing and lose their items', () => {
 })
 
 test('reason never contains comment text or titles', () => {
-  const hostile = 'ev<il>‮​'
+  const hostile = 'ev<il>\u202e\u200b'
   const logins = [hostile, 'alice', 'bob', 'carol', 'dave', '日本']
   const comments = logins.map((login, i) => comment(`c${i}`, login, 30 - i))
-  const snap = snapshot({ title: 'Drop table; <script>‮', comments, checks: 'FAILURE', mergeable: 'CONFLICTING' })
+  const snap = snapshot({ title: 'Drop table; <script>\u202e', comments, checks: 'FAILURE', mergeable: 'CONFLICTING' })
   const first = poll(emptyState(), [snap]).state
   const next = poll(first, [snapshot({ ...snap, comments: [...comments, comment('z', hostile, 1)] })], { now: T0 + MIN }).state
   const reasons = [...first.items, ...next.items].map((i) => i.reason)

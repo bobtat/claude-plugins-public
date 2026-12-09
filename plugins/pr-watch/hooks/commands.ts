@@ -1,6 +1,6 @@
 import type { Config } from './config'
 import type { Kv, Notify, Run } from './deps'
-import { authArgv, orgsArgv } from './github'
+import { authArgv, loginArgv, orgsArgv, parseSearch, searchArgv } from './github'
 import { addRequest, peekLock, peekState, STALE_MS } from './store'
 import type { PrRecord, WatchState } from './types'
 import { safeLine, statusText } from './view'
@@ -15,6 +15,7 @@ export interface CommandContext {
 
 const USAGE = 'Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | setup'
 const GH_TIMEOUT_MS = 30_000
+const SEARCH_TIMEOUT_MS = 60_000
 const LOGIN = /^[A-Za-z0-9-]{1,39}$/
 
 const short = (r: PrRecord): string => `${r.owner}/${r.repo}#${r.number}`
@@ -78,12 +79,27 @@ async function dismiss(ref: string, ctx: CommandContext): Promise<string> {
 
 const hostsDiffer = (records: PrRecord[]): boolean => new Set(records.map((r) => r.host)).size > 1
 
-async function gh(ctx: CommandContext, argv: string[]): Promise<{ exitCode: number; stdout: string; stderr: string } | null> {
+async function gh(ctx: CommandContext, argv: string[], timeoutMs = GH_TIMEOUT_MS): Promise<{ exitCode: number; stdout: string; stderr: string } | null> {
   try {
-    return await ctx.run(argv, { timeoutMs: GH_TIMEOUT_MS })
+    return await ctx.run(argv, { timeoutMs })
   } catch {
     return null
   }
+}
+
+const distinctRepos = (prs: { owner: string; repo: string }[]): string[] =>
+  [...new Set(prs.map((p) => safeLine(`${p.owner}/${p.repo}`, 120)))].sort()
+
+// One page of the watcher's own search: enough for a ready-to-paste include value.
+// Null when gh cannot say, so the caller falls back to the stored state.
+async function openRepos(ctx: CommandContext, host: string): Promise<string[] | null> {
+  const who = await gh(ctx, loginArgv(host), SEARCH_TIMEOUT_MS)
+  const login = who?.exitCode === 0 ? who.stdout.trim() : ''
+  if (!LOGIN.test(login)) return null
+  const page = await gh(ctx, searchArgv(host, login, null), SEARCH_TIMEOUT_MS)
+  if (page === null || page.exitCode !== 0) return null
+  const parsed = parseSearch(host, login, page.stdout)
+  return parsed === null ? null : distinctRepos(parsed.prs)
 }
 
 async function setup(ctx: CommandContext): Promise<string> {
@@ -105,8 +121,15 @@ async function setup(ctx: CommandContext): Promise<string> {
       lines.push(`  orgs: ${names.length > 0 ? names.join(', ') : 'none'}`)
     }
 
-    const repos = [...new Set(openRecords.filter((r) => r.host === host).map((r) => safeLine(`${r.owner}/${r.repo}`, 120)))].sort()
-    lines.push(repos.length > 0 ? `  include: ${repos.join(' ')}` : '  include: no open PRs recorded yet; start watching first')
+    const live = await openRepos(ctx, host)
+    if (live !== null) {
+      lines.push(live.length > 0 ? `  include: ${live.join(' ')}` : '  include: you have no open PRs here')
+    } else {
+      const kept = distinctRepos(openRecords.filter((r) => r.host === host))
+      lines.push(kept.length > 0
+        ? `  include: ${kept.join(' ')} (from the last poll)`
+        : "  include: couldn't search, and no open PRs are recorded yet")
+    }
   }
 
   const result = await ctx.notify({ test: true })
