@@ -164,8 +164,12 @@ test('Windows: a drive-letter path, a short name and a network-style path', {ski
 test('a rebuild that fails gives its claim back', () => {
   const {repo, spec, root} = fresh();
   const first = initRun({target: spec, cwd: repo, root}); markRebuild(first);
-  const blocked = path.join(tmp(), 'a file'); fs.writeFileSync(blocked, '');
-  assert.throws(() => initRun({target: spec, cwd: repo, root: blocked, rebuild: first.dir}));
+  // The lock is written beside itself first and renamed; a folder of that name fails the write, after the claim.
+  const lock = path.join(root, 'open', fs.readdirSync(path.join(root, 'open'))[0]);
+  const inTheWay = `${lock}.${process.pid}.tmp`; fs.mkdirSync(inTheWay);
+  assert.throws(() => initRun({target: spec, cwd: repo, root, rebuild: first.dir}), /EISDIR|EPERM|EACCES/);
+  assert.equal(claimAge(first, 'rebuild'), Infinity);
+  fs.rmdirSync(inTheWay);
   assert.equal(initRun({target: spec, cwd: repo, root, rebuild: first.dir}).previous, first.dir);
 });
 test('a lock left by a check that has ended is named, with what to do about it', () => {
@@ -405,4 +409,32 @@ test('a node_modules too large to look through keeps the folder above it out of 
   assert.ok(!named.includes('api') && !named.includes('web'), String(named));
   assert.ok(named.includes('api/src') && named.includes('web/lib'), String(named));
   assert.ok(named.every(f => !f.includes('node_modules')), String(named));
+});
+const aged = (run, what, ms) => { const at = new Date(Date.now() - ms); fs.utimesSync(path.join(run.dir, `claimed-${what}`), at, at); };
+test('a rebuild that died holding its claim can be taken up again once the claim is old', () => {
+  const {repo, spec, root} = fresh();
+  const first = initRun({target: spec, cwd: repo, root}); markRebuild(first);
+  assert.equal(claim(first, 'rebuild'), true);
+  assert.throws(() => initRun({target: spec, cwd: repo, root, rebuild: first.dir}), /already being rebuilt/);
+  aged(first, 'rebuild', 120_000);
+  const second = initRun({target: spec, cwd: repo, root, rebuild: first.dir});
+  assert.equal(second.previous, first.dir); assert.equal(loadRun(first.dir).state, 'closed');
+  assert.equal(openRunFor(repo, root).dir, second.dir);
+});
+test('an old claim is no way to a second rebuild: once the lock has moved, the rebuild began', () => {
+  const {repo, spec, root} = fresh();
+  const first = initRun({target: spec, cwd: repo, root}); markRebuild(first);
+  const second = initRun({target: spec, cwd: repo, root, rebuild: first.dir});
+  // As an init leaves things when it stops after moving the lock and before it marks the first run closed.
+  markRebuild(loadRun(first.dir)); aged(first, 'rebuild', 120_000);
+  assert.throws(() => initRun({target: spec, cwd: repo, root, rebuild: first.dir}), /already being rebuilt|already rebuilt/);
+  closeRun(loadRun(second.dir), root);
+  assert.throws(() => initRun({target: spec, cwd: repo, root, rebuild: first.dir}), /already being rebuilt|already rebuilt/);
+  assert.equal(openRunFor(repo, root), null);
+});
+test('a rebuild is refused under another runs folder than the first run was opened in', () => {
+  const {repo, spec, root} = fresh();
+  const first = initRun({target: spec, cwd: repo, root}); markRebuild(first);
+  assert.throws(() => initRun({target: spec, cwd: repo, root: path.join(tmp(), 'elsewhere'), rebuild: first.dir}), /CLEAN_ROOM_RUNS/);
+  assert.equal(initRun({target: spec, cwd: repo, root, rebuild: first.dir}).previous, first.dir);
 });
