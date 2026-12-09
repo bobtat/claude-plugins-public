@@ -244,33 +244,75 @@ const MAX_LISTED_FILES = 60;
  * that lead to something excluded.
  * @returns {{folders: string[], files: string[], more: number}} more counts the files left out of the list
  */
-export function listable(run) {
+/**
+ * The folders an agent is told it may list and search, and the files beside them. A folder is named only when the
+ * guard's own check at call time would pass it: nothing out of bounds anywhere under it, node_modules included, and
+ * no more folders than excludedBelow will walk. Where that fails, the folders inside it are tried instead.
+ */
+export function listable(run, limits = BELOW_LIMITS) {
   // Every path here is already canonical, so they are compared as text: asking the file system
   // for each pair took 40 seconds on a repository of 200 packages.
   const repo = key(run.repo);
-  const excluded = run.excluded.map(e => key(e));
+  const excluded = [...run.excluded, parent(run.dir)].map(e => key(e));
   const isOut = k => excluded.some(e => k === e || k.startsWith(e + '/')) || hasExcludedSegment(below(repo, k));
   const holdsExcluded = k => excluded.some(e => e.startsWith(k + '/'));
-  const folders = [];
-  const files = [];
-  const walk = dir => {
+  // Shared by every node_modules in the repository, so that a repository of many packages costs no more than one
+  // large one. Past it a node_modules counts as too large, and the folders beside it are named instead of the one above.
+  let spare = limits.dirs;
+  const packages = top => {
+    const waiting = [top];
+    let count = 0;
+    while (waiting.length > 0) {
+      if (spare-- <= 0) return {count: Infinity, open: false};
+      count++;
+      const dir = waiting.pop();
+      let entries;
+      try { entries = fs.readdirSync(dir, {withFileTypes: true}); } catch { continue; }
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        if (namedOut(entry.name, dir)) return {count, open: false};
+        waiting.push(path.join(dir, entry.name));
+      }
+    }
+    return {count, open: true};
+  };
+  const look = dir => {
+    const node = {dir, count: 1, open: !holdsExcluded(key(dir)), files: [], folders: []};
     let entries;
-    try { entries = fs.readdirSync(dir, {withFileTypes: true}); } catch { return; }
+    try { entries = fs.readdirSync(dir, {withFileTypes: true}); } catch { return node; }
     for (const entry of entries) {
       // Both are false for a link, whose target could be anywhere.
-      // init does not look inside node_modules, so nothing says a search of it is safe.
-      if ((!entry.isDirectory() && !entry.isFile()) || entry.name === 'node_modules') continue;
-      let full;
-      // A name canon refuses would be a line of its own in the task file.
-      try { full = canon(path.join(dir, entry.name)); } catch { continue; }
-      const k = key(full);
-      if (isOut(k)) continue;
-      if (entry.isFile()) files.push(full);
-      else if (holdsExcluded(k)) walk(full);
-      else folders.push(full);
+      if (!entry.isDirectory() && !entry.isFile()) continue;
+      const full = slashes(path.join(dir, entry.name));
+      if (entry.isFile()) {
+        if (!isOut(key(full))) node.files.push(full);
+        continue;
+      }
+      if (isOut(key(full))) { node.open = false; continue; }
+      const under = entry.name === 'node_modules' ? packages(full) : look(full);
+      node.count += under.count;
+      if (!under.open) node.open = false;
+      if (under.dir) node.folders.push(under);
+    }
+    return node;
+  };
+  // A name canon refuses would be a line of its own in the task file.
+  const named = p => { try { return canon(p); } catch { return null; } };
+  const folders = [];
+  const files = [];
+  const list = node => {
+    for (const file of node.files) {
+      const full = named(file);
+      if (full !== null) files.push(full);
+    }
+    for (const under of node.folders) {
+      const full = named(under.dir);
+      if (full === null) continue;
+      if (under.open && under.count <= limits.dirs) folders.push(full);
+      else list(under);
     }
   };
-  walk(run.repo);
+  list(look(canon(run.repo)));
   files.sort();
   return {folders: folders.sort(), files: files.slice(0, MAX_LISTED_FILES), more: Math.max(0, files.length - MAX_LISTED_FILES)};
 }

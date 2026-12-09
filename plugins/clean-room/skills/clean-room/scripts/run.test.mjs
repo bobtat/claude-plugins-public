@@ -9,6 +9,7 @@ import {
   listable, excludedBelow, localDate, own, owner, ownsAStep, openRuns, openRunFor, markRebuild, closeRun, claim, takeOver, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
 } from './run.mjs';
 import {makeRepo, tmp, reEscape, alt, shortNameOf} from './fixtures.mjs';
+import {pathVerdict} from '../../../hooks/decide.mjs';
 
 // One repo holds one open check, so every test builds its own repo and its own runs root.
 const fresh = () => ({...makeRepo(tmp()), root: path.join(tmp(), 'runs')});
@@ -371,4 +372,37 @@ test('a step is held by the first agent to ask, and an owner file left empty by 
   const old = new Date(Date.now() - 60_000); fs.utimesSync(empty, old, old);
   assert.equal(own(run, 'alternative-2', 'two'), true);
   assert.equal(owner(run, 'alternative-2'), 'two'); assert.equal(own(run, 'alternative-2', 'one'), false);
+});
+test('every folder the task file names is one the guard lets a search start from', () => {
+  const {repo, spec, root} = fresh();
+  for (const d of ['web/node_modules/some-pkg/.claude', 'web/src/ui', 'api/src', 'api/node_modules/x', 'tools/scripts']) fs.mkdirSync(path.join(repo, d), {recursive: true});
+  fs.writeFileSync(path.join(repo, 'web/package.json'), '{}');
+  const run = initRun({target: spec, cwd: repo, root});
+  const l = listable(run);
+  const named = l.folders.map(f => below(run.repo, f));
+  for (const want of ['web/src', 'api', 'tools']) assert.ok(named.includes(want), `${want} in ${named}`);
+  for (const not of ['web', 'web/node_modules', 'api/node_modules', 'api/src']) assert.ok(!named.includes(not), not);
+  assert.ok(l.files.some(f => f.endsWith('/web/package.json')));
+  for (const f of l.folders) {
+    assert.equal(pathVerdict(run, canon(root), 'Grep', {pattern: 'x', path: f}, repo), null, f);
+    assert.equal(pathVerdict(run, canon(root), 'Glob', {pattern: '**', path: f}, repo), null, f);
+  }
+});
+test('a folder with more folders under it than the guard will check is not named, and the folders inside it are', () => {
+  const {repo, spec, root} = fresh();
+  fs.mkdirSync(path.join(repo, 'big/a/b/c/d'), {recursive: true});
+  const run = initRun({target: spec, cwd: repo, root});
+  const named = listable(run, {dirs: 3, ms: 2000}).folders.map(f => below(run.repo, f));
+  assert.ok(!named.includes('big') && !named.includes('big/a'), String(named));
+  assert.ok(named.includes('big/a/b'), String(named));
+  assert.ok(listable(run).folders.some(f => f.endsWith('/big')));
+});
+test('a node_modules too large to look through keeps the folder above it out of the list', () => {
+  const {repo, spec, root} = fresh();
+  for (const d of ['api/src', 'api/node_modules/a/b/c/d', 'web/lib', 'web/node_modules/x']) fs.mkdirSync(path.join(repo, d), {recursive: true});
+  const run = initRun({target: spec, cwd: repo, root});
+  const named = listable(run, {dirs: 4, ms: 2000}).folders.map(f => below(run.repo, f));
+  assert.ok(!named.includes('api') && !named.includes('web'), String(named));
+  assert.ok(named.includes('api/src') && named.includes('web/lib'), String(named));
+  assert.ok(named.every(f => !f.includes('node_modules')), String(named));
 });
