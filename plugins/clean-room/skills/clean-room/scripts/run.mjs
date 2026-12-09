@@ -653,6 +653,15 @@ export function stamps(run) {
   try { return fs.readdirSync(stampsDir(run)).filter(n => n !== 'denied.log'); } catch { return []; }
 }
 
+/**
+ * A refused call as the guard logs it: whose it was, the tool, and what it was aimed at. The fields are joined by
+ * tabs and go into the record, so none may add a field or a line.
+ */
+export function denialFields(agentType, tool, toolInput) {
+  const subject = toolInput?.file_path ?? toolInput?.path ?? toolInput?.prompt ?? toolInput?.pattern ?? '';
+  return [agentType ?? 'session', tool, subject].map(value => String(value).replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 200));
+}
+
 export function logDenial(run, line) {
   fs.mkdirSync(stampsDir(run), {recursive: true});
   fs.appendFileSync(path.join(stampsDir(run), 'denied.log'), line.replace(/[\r\n]+/g, ' ') + '\n');

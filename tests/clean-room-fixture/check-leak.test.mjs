@@ -5,7 +5,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {findLeaks, loadTranscripts} from './check-leak.mjs';
-import {canon, initRun} from '../../plugins/clean-room/skills/clean-room/scripts/run.mjs';
+import {canon, initRun, logDenial} from '../../plugins/clean-room/skills/clean-room/scripts/run.mjs';
 import {nextStep} from '../../plugins/clean-room/skills/clean-room/scripts/steps.mjs';
 import {makeRepo, tmp, alt, judgement, agentRan} from '../../plugins/clean-room/skills/clean-room/scripts/fixtures.mjs';
 
@@ -99,10 +99,28 @@ test('a call the guard\'s rules refuse is a leak when it returned a result, and 
   const t = clean(e); t[2] = agent('clean-room:judge', call(e, 'Read', {file_path: e.inRun('brief.md')}, 'x'));
   assert.ok(leaks(e, t).some(l => /judge/.test(l) && /brief\.md/.test(l)));
 });
-test('a result that carries the guard\'s refusal counts as refused even without an error flag', () => {
+// The line the guard writes for a call it refuses.
+const logged = (e, agentType, name, subject) => logDenial(e.run, [new Date().toISOString(), agentType, name, subject].join('\t'));
+test('a call in the guard\'s denial log counts as refused even without an error flag, one call to a line', () => {
   const e = finished();
-  const t = clean(e); t[0] = agent('clean-room:blind-designer', call(e, 'Read', {file_path: e.spec}, [{type: 'text', text: 'clean-room guard: out of bounds'}]));
+  const refusal = [{type: 'text', text: 'clean-room guard: out of bounds'}];
+  const t = clean(e); t[0] = agent('clean-room:blind-designer', call(e, 'Read', {file_path: e.spec}, refusal), call(e, 'Grep', {pattern: 'x', path: e.repo}, refusal));
+  logged(e, 'clean-room:blind-designer', 'Read', e.spec); logged(e, 'clean-room:blind-designer', 'Grep', e.repo);
   assert.deepEqual(leaks(e, t), []);
+  // The same call a second time, with nothing more in the log, went through.
+  t[0] = agent('clean-room:blind-designer', call(e, 'Read', {file_path: e.spec}, refusal), call(e, 'Read', {file_path: e.spec}, 'the spec'));
+  assert.equal(leaks(e, t).filter(l => /Read .* returned a result/.test(l)).length, 1);
+  // A line for another kind of agent, or another tool, is not this call's.
+  const other = finished(); const o = clean(other); o[0] = agent('clean-room:blind-designer', call(other, 'Read', {file_path: other.spec}, refusal));
+  logged(other, 'clean-room:judge', 'Read', other.spec); logged(other, 'clean-room:blind-designer', 'Grep', other.spec);
+  assert.equal(leaks(other, o).length, 1);
+});
+test('a read that went through is checked even when the file it returned quotes a refusal', () => {
+  const e = finished();
+  for (const content of ['     1\tclean-room guard: out of bounds', 'clean-room guard: out of bounds', [{type: 'text', text: 'if (denied) say("clean-room guard: no")'}]]) {
+    const t = clean(e); t[0] = agent('clean-room:blind-designer', call(e, 'Read', {file_path: e.spec}, content));
+    assert.ok(leaks(e, t).some(l => /Read .* returned a result although the guard's rules refuse it/.test(l)), JSON.stringify(content));
+  }
 });
 test('a tool other than the four is a leak', () => {
   const e = finished();
