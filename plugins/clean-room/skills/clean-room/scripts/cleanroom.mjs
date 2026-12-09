@@ -95,10 +95,13 @@ function init(args) {
   if (options.rebuild && options.replay) throw new UsageError('--rebuild and --replay cannot be combined');
   target ??= findDefaultTarget(options.cwd);
   if (!target) throw new Refusal('no spec or plan found under docs/superpowers; give the path of the file to check');
+  // Read before the run is made: a refusal after it would leave the repository locked by a check nobody started.
+  const absolute = canon(target, options.cwd);
+  const text = fs.existsSync(absolute) && fs.statSync(absolute).isFile() ? readDocument(absolute) : null;
   const run = initRun({target, ...options});
   let specLine = null;
   if (run.kind === 'plan') {
-    const line = parseDoc(readDocument(run.target)).raw.map(l => /^\*\*Spec:\*\*\s*(.*?)\s*$/.exec(l)).find(Boolean);
+    const line = parseDoc(text).raw.map(l => /^\*\*Spec:\*\*\s*(.*?)\s*$/.exec(l)).find(Boolean);
     specLine = line ? line[1] : null;
   }
   print({run: run.dir, target: run.target, kind: run.kind, alternatives: run.alternatives, excluded: run.excluded, specLine});

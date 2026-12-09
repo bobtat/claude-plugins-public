@@ -349,19 +349,38 @@ test('the second run of a rebuilt check can still be ended when the first run\'s
 test('a document that is not UTF-8 is refused before any of it reaches a brief', () => {
   const e = setup();
   const text = fs.readFileSync(e.spec, 'utf8');
-  for (const [bytes, why] of [
+  const forms = [
     [Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]), /UTF-16/],
     [Buffer.from(text, 'utf16le'), /NUL/],
     [Buffer.concat([Buffer.from(text, 'utf8'), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a])]), /not UTF-8/],
-  ]) {
-    fs.writeFileSync(e.spec, bytes);
+  ];
+  for (const [bytes, why] of forms) {
+    // Saved in another encoding after the check began: nothing is extracted from it.
+    fs.writeFileSync(e.spec, text);
     const dir = e.start(e.spec);
+    fs.writeFileSync(e.spec, bytes);
     for (const args of [['list', e.spec], ['extract', dir, '--brief', e.spec, '3-5', '--original', e.spec, '7-12']]) {
       const r = e.run(args); assert.equal(r.status, 2, args[0]); assert.match(r.stderr, why);
     }
     assert.equal(fs.existsSync(path.join(dir, 'brief.md')), false);
     ok(e.run(['close', dir]));
+    // In that encoding from the start: no check is opened, so the repository is not left locked.
+    for (const target of [e.spec, e.plan]) {
+      const kept = fs.readFileSync(target);
+      fs.writeFileSync(target, bytes);
+      const r = e.run(['init', target]); assert.equal(r.status, 2, target); assert.match(r.stderr, why);
+      fs.writeFileSync(target, kept);
+    }
   }
-  fs.writeFileSync(e.spec, '﻿' + text.replace('widgets', 'widgets – café'));
+  fs.writeFileSync(e.spec, '\ufeff' + text.replace('widgets', 'widgets – café'));
   const dir = e.start(e.spec); e.selectDesign(dir);
+});
+test('a rebuild refused for its document\'s encoding leaves the first run free to be rebuilt', () => {
+  const e = setup();
+  const first = e.designRun(); e.judged(first, 'alternative-1', material); ok(e.run(['record', first]));
+  const text = fs.readFileSync(e.spec);
+  fs.writeFileSync(e.spec, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text.toString('utf8'), 'utf16le')]));
+  assert.equal(e.run(['init', e.spec, '--rebuild', first]).status, 2);
+  fs.writeFileSync(e.spec, text);
+  e.start(e.spec, '--rebuild', first);
 });
