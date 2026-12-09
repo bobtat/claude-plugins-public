@@ -56,6 +56,15 @@ test('readState and peekState tolerate foreign shapes', async () => {
   expect(await peekState(kv)).toEqual(good)
 })
 
+test('peekState and peekLock survive a failing store', async () => {
+  const kv = memoryKv()
+  kv.seed(STATE_KEY, { ...emptyState(), lastPoll: 5 })
+  kv.seed(LOCK_KEY, lock())
+  kv.refuseReads(true)
+  expect(await peekState(kv)).toEqual(emptyState())
+  expect(await peekLock(kv)).toBeNull()
+})
+
 test('writeState is compare-and-set and reports a refusal', async () => {
   const kv = memoryKv()
   const first = await writeState(kv, emptyState(), 0)

@@ -38,13 +38,18 @@ const previousGeneration = (raw: unknown): number =>
 const heldBy = (lock: Lock | null, me: Me): lock is Lock =>
   lock !== null && lock.holder === me.holder && lock.generation === me.generation && !lock.released
 
+// Rejects when the store does.
 export async function readState(kv: Kv): Promise<{ state: WatchState; version: number }> {
   const read = await kv.getVersioned(STATE_KEY)
   return { state: asState(read.value), version: read.version }
 }
 
 export async function peekState(kv: Kv): Promise<WatchState> {
-  return asState(await kv.get(STATE_KEY))
+  try {
+    return asState(await kv.get(STATE_KEY))
+  } catch {
+    return emptyState()
+  }
 }
 
 export async function writeState(
@@ -58,13 +63,18 @@ export async function writeState(
   }
 }
 
+// Rejects when the store does.
 export async function readLock(kv: Kv): Promise<{ lock: Lock | null; version: number }> {
   const read = await kv.getVersioned(LOCK_KEY)
   return { lock: asLock(read.value), version: read.version }
 }
 
 export async function peekLock(kv: Kv): Promise<Lock | null> {
-  return asLock(await kv.get(LOCK_KEY))
+  try {
+    return asLock(await kv.get(LOCK_KEY))
+  } catch {
+    return null
+  }
 }
 
 export async function takeLock(
@@ -129,6 +139,7 @@ function randomHex8(): string {
   return [...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
+// Rejects when the store does.
 export async function addRequest(kv: Kv, r: Request): Promise<void> {
   await kv.set(`${REQUEST_PREFIX}${r.at}-${randomHex8()}`, r, 0)
 }
