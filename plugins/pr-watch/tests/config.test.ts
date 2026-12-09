@@ -1,0 +1,125 @@
+import { expect, test } from 'claude-code/testing'
+
+import { fingerprint, isWatched, parseConfig } from '../hooks/config'
+import type { Config } from '../hooks/config'
+import { fakeClock, fakeRun, gate, memoryKv, recordingNotify } from './support'
+
+const base = parseConfig({})
+const pr = (owner: string, repo: string, number: number, isDraft = false) => ({ owner, repo, number, isDraft })
+const watching = (over: Partial<Config>): Config => ({ ...base, ...over })
+
+test('parseConfig splits lists on commas and whitespace and lower-cases hosts', () => {
+  const cfg = parseConfig({ hosts: 'GitHub.com, ghe.example.test', include: 'acme  octo-org/web' })
+  expect(cfg.hosts).toEqual(['github.com', 'ghe.example.test'])
+  expect(cfg.include).toEqual(['acme', 'octo-org/web'])
+})
+
+test('parseConfig defaults match the settings', () => {
+  expect(base).toEqual({
+    hosts: ['github.com'],
+    include: [],
+    exclude: [],
+    includeDrafts: false,
+    trustedReviewers: [],
+    pollMinutes: 5,
+    quietMinutes: 10,
+    notify: true,
+    openPanel: 'watcher',
+  })
+})
+
+test('parseConfig clamps pollMinutes to at least 2', () => {
+  expect(parseConfig({ pollMinutes: 1 }).pollMinutes).toBe(2)
+  expect(parseConfig({ pollMinutes: 'abc' }).pollMinutes).toBe(5)
+  expect(parseConfig({ pollMinutes: 7 }).pollMinutes).toBe(7)
+})
+
+test('parseConfig drops entries with characters outside [A-Za-z0-9._/#-]', () => {
+  expect(parseConfig({ include: 'acme;x octo-org' }).include).toEqual(['octo-org'])
+  expect(parseConfig({ exclude: 'a$(b) acme/api#7' }).exclude).toEqual(['acme/api#7'])
+})
+
+test('parseConfig reads notify and openPanel, falling back on unknown values', () => {
+  expect(parseConfig({ notify: 'off' }).notify).toBe(false)
+  expect(parseConfig({ openPanel: 'all' }).openPanel).toBe('all')
+  expect(parseConfig({ openPanel: 'never' }).openPanel).toBe('never')
+  expect(parseConfig({ openPanel: 'sometimes' }).openPanel).toBe('watcher')
+})
+
+test('isWatched honours include, exclude and drafts', () => {
+  const only = watching({ include: ['acme'] })
+  expect(isWatched(only, pr('acme', 'api', 1))).toBe(true)
+  expect(isWatched(only, pr('ACME', 'api', 1))).toBe(true)
+  expect(isWatched(only, pr('octo-org', 'web', 2))).toBe(false)
+
+  expect(isWatched(watching({ exclude: ['acme/api'] }), pr('acme', 'api', 1))).toBe(false)
+
+  const one = watching({ exclude: ['acme/api#7'] })
+  expect(isWatched(one, pr('acme', 'api', 7))).toBe(false)
+  expect(isWatched(one, pr('acme', 'api', 8))).toBe(true)
+
+  expect(isWatched(base, pr('acme', 'api', 1, true))).toBe(false)
+  expect(isWatched(watching({ includeDrafts: true }), pr('acme', 'api', 1, true))).toBe(true)
+})
+
+test('fingerprint is stable and 8 hex characters', () => {
+  const a = fingerprint('c1', '2026-01-01T00:00:00Z')
+  expect(a).toMatch(/^[0-9a-f]{8}$/)
+  expect(fingerprint('c1', '2026-01-01T00:00:00Z')).toBe(a)
+  expect(fingerprint('c1', '2026-01-01T00:00:01Z')).not.toBe(a)
+})
+
+test('memoryKv refuses a stale version', async () => {
+  const kv = memoryKv()
+  expect(await kv.getVersioned('k')).toEqual({ value: undefined, version: 0 })
+  const first = await kv.set('k', { n: 1 }, 0)
+  expect(first.isSet).toBe(true)
+  expect((await kv.set('k', { n: 2 }, 0)).isSet).toBe(false)
+  kv.bump('k')
+  expect((await kv.set('k', { n: 3 }, first.version)).isSet).toBe(false)
+  const held = await kv.getVersioned('k')
+  expect((await kv.set('k', { n: 4 }, held.version)).isSet).toBe(true)
+  expect(kv.peek('k')).toEqual({ n: 4 })
+  kv.refuseWrites(true)
+  await expect(kv.set('k', 5, (await kv.getVersioned('k')).version)).rejects.toThrow()
+  expect(kv.peek('k')).toEqual({ n: 4 })
+})
+
+test('fakeRun records argv, can reject and can be held by a gate', async () => {
+  const g = gate()
+  const run = fakeRun(async (argv) => {
+    if (argv[0] === 'boom') return 'reject'
+    await g.promise
+    return { stdout: 'ok' }
+  })
+  await expect(run(['boom'])).rejects.toThrow()
+  let done = false
+  const held = run(['gh', '--version']).then((r) => {
+    done = true
+    return r
+  })
+  await Promise.resolve()
+  expect(done).toBe(false)
+  g.open()
+  expect(await held).toEqual({ exitCode: 0, stdout: 'ok', stderr: '' })
+  expect(run.calls).toEqual([['boom'], ['gh', '--version']])
+})
+
+test('fakeClock fires timers as time advances and stops cancelled ones', async () => {
+  const clock = fakeClock(1000)
+  let ticks = 0
+  const timer = clock.every(100, () => void ticks++)
+  await clock.advance(350)
+  expect([ticks, await clock.now()]).toEqual([3, 1350])
+  timer.cancel()
+  await clock.advance(500)
+  expect(ticks).toBe(3)
+})
+
+test('recordingNotify records notices and reports failure when asked', async () => {
+  const good = recordingNotify()
+  expect((await good({ test: true })).ok).toBe(true)
+  expect(good.sent).toEqual([{ test: true }])
+  const bad = recordingNotify(false)
+  expect((await bad({ summaryPrs: 2 })).failures).toHaveLength(1)
+})
