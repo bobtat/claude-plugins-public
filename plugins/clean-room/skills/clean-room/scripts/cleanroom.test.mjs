@@ -444,3 +444,11 @@ test('a replay, whose alternatives are copied and never spawned, is not stopped 
   const dir = e.start(e.spec, '--replay', first);
   assert.equal(e.json(['next', dir]).agent, 'clean-room:judge');
 });
+test('a note that names a file by its full path is kept with the path relative to the repository', () => {
+  const e = setup(); const dir = e.designRun(); e.judged(dir, 'alternative-1');
+  const {checkFile} = e.json(['record', dir]);
+  const repo = loadRun(dir).repo;
+  ok(e.run(['note', dir, '--corrections'], `Alternative 2 names ${repo}/src/b.js, which does not exist.`));
+  const text = fs.readFileSync(checkFile, 'utf8');
+  assert.match(text, /Alternative 2 names src\/b\.js, which does not exist\./); assert.ok(!text.includes(repo));
+});

@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 import {parseDoc} from './markdown.mjs';
 import {sectionBody, unblind, nameFor} from './packet.mjs';
@@ -154,10 +155,35 @@ const CONSIDERED = '### Previously considered';
 const CORRECTIONS = '### Factual corrections';
 
 /**
+ * Text for the check file with the person's folders taken out of it. The record is written to be committed, and an
+ * agent names files by the absolute paths its task file gave it, which hold the name of the person's user folder.
+ * A path under the repository becomes relative to it; the run folder and the home folder are named, not spelled.
+ */
+export function withoutHome(run, text, home = os.homedir()) {
+  const flags = process.platform === 'win32' ? 'gi' : 'g';
+  // Either slash between folders, and a backslash doubled, as JSON and code write it.
+  const sep = String.raw`(?:/|\\{1,2})`;
+  const folders = p => p.replaceAll('\\', '/').split('/').filter(part => part !== '');
+  const spelled = p => (p.startsWith('/') ? '/' : '') + folders(p).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(sep);
+  // Not in the middle of a longer path, as /root is in /var/root.
+  const start = String.raw`(?<![\w.-])`;
+  const swap = (out, p, inside, alone) => {
+    // A drive root or / is too short to tell from ordinary text.
+    if (folders(p).filter(part => !/^[A-Za-z]:$/.test(part)).length === 0) return out;
+    const within = inside === null ? out : out.replace(new RegExp(`${start}${spelled(p)}${sep}(?=[^\\s/\\\\])`, flags), inside);
+    // Not where the name goes on, as in a neighbouring folder called repo-old.
+    return within.replace(new RegExp(`${start}${spelled(p)}(?![\\w.-])`, flags), alone);
+  };
+  let out = swap(text, run.repo, '', '.');
+  out = swap(out, run.dir, null, '<run>');
+  return swap(out, home, null, '~');
+}
+
+/**
  * The check file. Alternatives and the judgement are embedded below the heading they sit under,
  * so the record's own level-2 headings are the only ones at that level.
  */
-export function buildRecord({run, selection, alternatives, judgement, key, outcome, reason, problems, denials, previous, unplaceable, date}) {
+export function buildRecord({run, selection, alternatives, judgement, key, outcome, reason, problems, denials, previous, unplaceable, date, home}) {
   const parts = [
     `# Independent check: ${path.posix.basename(run.target)}\n`,
     `Date: ${date}\nTarget: ${relative(run, run.target)}\nKind: ${run.kind}\nOutcome: ${outcome} — ${reason}\n`,
@@ -185,7 +211,7 @@ export function buildRecord({run, selection, alternatives, judgement, key, outco
     parts.push(first.join('\n'));
   }
   parts.push(`${AUTHORS_NOTE}\n\n${CONSIDERED}\n\n${CORRECTIONS}\n`);
-  return parts.join('\n');
+  return withoutHome(run, parts.join('\n'), home);
 }
 
 /** Adds a paragraph to one part of the author's note. Everything above the note is returned untouched. */

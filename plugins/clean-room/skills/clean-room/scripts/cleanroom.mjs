@@ -9,7 +9,7 @@ import {
   markRebuild, closeRun, claim, takeOver, release, STALE_CLAIM_MS, sleep, localDate, writeCheckFile, stamps, denials,
 } from './run.mjs';
 import {nextStep, stuck, unguarded, writePacket, readyForJudge, writtenAlternatives} from './steps.mjs';
-import {decideOutcome, buildRecord, appendNote} from './outcome.mjs';
+import {decideOutcome, buildRecord, appendNote, withoutHome} from './outcome.mjs';
 
 const USAGE = `usage: cleanroom.mjs <command>
   init [<target>] [--alternatives <1-4>] [--rebuild <run> | --replay <run>]
@@ -335,7 +335,7 @@ function note(args) {
   try {
     let text;
     try {
-      text = appendNote(readText(run.checkFile), section, added);
+      text = appendNote(readText(run.checkFile), section, withoutHome(run, added));
     } catch (e) {
       throw new Refusal(e.message);
     }
