@@ -189,7 +189,7 @@ test('a path with a control character is refused, whoever asks', () => {
 });
 test('a decorated Windows path is refused: a stream, or a segment that ends in a dot or a space', {skip: process.platform !== 'win32'}, () => {
   const {spec} = fresh();
-  for (const p of [spec + '::$DATA', spec + '.', spec + ' ', path.dirname(spec) + '.\\x.md']) assert.throws(() => canon(p), /stream|dot or a space/, p);
+  for (const p of [spec + '::$DATA', spec + '.', spec + ' ', path.dirname(spec) + '.\\x.md']) assert.throws(() => canon(p), /stream|dot or a space|ends with a space/, p);
   canon('C:\\a\\..\\b\\.\\c');                                                     // . and .. are not decoration
 });
 test('nested .git and .claude folders are excluded by name at init, so a search above them is refused', () => {
