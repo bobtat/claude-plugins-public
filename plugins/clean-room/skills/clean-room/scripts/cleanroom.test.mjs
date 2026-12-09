@@ -402,3 +402,28 @@ test('a run ended under another CLEAN_ROOM_RUNS than it was opened with gives up
   ok(cli(['record', recorded], e.repo, other));
   ok(e.run(['init', e.spec]));
 });
+test('two notes at once are both kept', async () => {
+  const e = setup(); const dir = e.designRun(); e.judged(dir, 'alternative-1');
+  const {checkFile} = e.json(['record', dir]);
+  const note = (section, text) => new Promise(res => {
+    const child = execFile(process.execPath, [script, 'note', dir, section], {cwd: e.repo, env: {...process.env, CLEAN_ROOM_RUNS: e.runs}}, (err, _out, stderr) => res(err ? `${err.code} ${stderr}` : 0));
+    child.stdin.end(text);
+  });
+  for (let round = 0; round < 4; round++) {
+    assert.deepEqual(await Promise.all([note('--considered', `Considered ${round}.`), note('--corrections', `Correction ${round}.`), note('--considered', `Also considered ${round}.`)]), [0, 0, 0]);
+    const text = fs.readFileSync(checkFile, 'utf8');
+    for (const want of [`Considered ${round}.`, `Correction ${round}.`, `Also considered ${round}.`]) assert.ok(text.includes(want), `${want} after round ${round}`);
+  }
+  assert.deepEqual(fs.readdirSync(path.dirname(checkFile)).filter(f => f.endsWith('.tmp')), []);
+  assert.equal(fs.existsSync(path.join(dir, 'claimed-note')), false);
+});
+test('a note waits out another note, is refused while one holds on, and takes over from one that died', () => {
+  const e = setup(); const dir = e.designRun(); e.judged(dir, 'alternative-1'); ok(e.run(['record', dir]));
+  const claimFile = path.join(dir, 'claimed-note');
+  fs.writeFileSync(claimFile, 'held');
+  const r = e.run(['note', dir, '--considered'], 'Kept out.');
+  assert.equal(r.status, 2); assert.match(r.stderr, /another note is being written/);
+  const old = new Date(Date.now() - 120_000); fs.utimesSync(claimFile, old, old);
+  ok(e.run(['note', dir, '--considered'], 'Let in.'));
+  assert.equal(fs.existsSync(claimFile), false);
+});
