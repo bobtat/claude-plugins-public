@@ -394,3 +394,11 @@ test('a rebuild refused for its document\'s encoding leaves the first run free t
   fs.writeFileSync(e.spec, text);
   e.start(e.spec, '--rebuild', first);
 });
+test('a run ended under another CLEAN_ROOM_RUNS than it was opened with gives up its lock', () => {
+  const e = setup(); const other = path.join(tmp(), 'other runs');
+  const closed = e.designRun();
+  ok(cli(['close', closed], e.repo, other));
+  const recorded = e.designRun(); e.judged(recorded, 'alternative-1');
+  ok(cli(['record', recorded], e.repo, other));
+  ok(e.run(['init', e.spec]));
+});
