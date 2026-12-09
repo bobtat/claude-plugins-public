@@ -8,7 +8,7 @@ import { applyDismiss, nextState, prune } from './items'
 import {
   beat, clearRequests, HEARTBEAT_MS, ownsLock, pendingRequests, readLock, readState, releaseLock, takeLock, writeState,
 } from './store'
-import type { Health, HostError, HostErrorKind, Item, PrKey, PrSnapshot, PrState, WatchState } from './types'
+import type { Health, HostError, HostErrorKind, Item, PrKey, PrRecord, PrSnapshot, PrState, WatchState } from './types'
 import { safeLine } from './view'
 
 export interface WatcherDeps {
@@ -26,6 +26,8 @@ const SEARCH_TIMEOUT_MS = 60_000
 // stop() waits for a start in progress, so the version check must not hang.
 const VERSION_TIMEOUT_MS = 10_000
 const MAX_BACKOFF_MS = 30 * 60_000
+const LOOKUPS_PER_POLL = 10
+const LOOKUP_EVERY_MS = 60 * 60_000
 const SUMMARY_OVER = 3
 const LOGIN = /^[A-Za-z0-9-]{1,39}$/
 
@@ -44,6 +46,9 @@ function withError(s: WatchState, host: string, kind: HostErrorKind, detail: str
   const error: HostError = { kind, detail, since }
   return { ...s, errors: { ...s.errors, [host]: error } }
 }
+
+// Absent in records stored before it existed.
+const lookedAt = (rec: PrRecord): number => (Number.isFinite(rec.lastLookupAt) ? rec.lastLookupAt! : 0)
 
 function withoutError(s: WatchState, host: string): WatchState {
   const { [host]: _error, ...errors } = s.errors
@@ -351,11 +356,13 @@ export class Watcher {
     return { login }
   }
 
-  private failed(s: WatchState, host: string, kind: HostErrorKind, detail: string, now: number): WatchState {
+  private failed(
+    s: WatchState, host: string, kind: HostErrorKind, detail: string, now: number, prev = s.backoff[host],
+  ): WatchState {
     const next = withError(s, host, kind, detail, now)
     if (kind !== 'rate-limit') return next
     const pollMs = this.cfg.pollMinutes * 60_000
-    const intervalMs = Math.min(MAX_BACKOFF_MS, 2 * (s.backoff[host]?.intervalMs ?? pollMs))
+    const intervalMs = Math.min(MAX_BACKOFF_MS, 2 * (prev?.intervalMs ?? pollMs))
     return { ...next, backoff: { ...next.backoff, [host]: { intervalMs, until: now + intervalMs } } }
   }
 
@@ -389,10 +396,22 @@ export class Watcher {
       if (after === null) break
     }
 
+    // A PR the search stops returning but that stays open (an archived repository, an
+    // org behind SSO) would otherwise cost a lookup on every poll for as long as it lasts.
+    const due = Object.values(s.prs)
+      .filter((rec) => rec.host === host && rec.closedAt === null && !prs.has(rec.key)
+        && now - lookedAt(rec) >= LOOKUP_EVERY_MS)
+      .sort((a, b) => lookedAt(a) - lookedAt(b) || (a.key < b.key ? -1 : 1))
+      .slice(0, LOOKUPS_PER_POLL)
     const missing: Record<PrKey, PrState | null> = {}
-    for (const rec of Object.values(s.prs)) {
-      if (rec.host !== host || rec.closedAt !== null || prs.has(rec.key)) continue
-      missing[rec.key] = await this.lookUp(host, rec.owner, rec.repo, rec.number)
+    let limited: string | null = null
+    for (const rec of due) {
+      const found = await this.lookUp(host, rec.owner, rec.repo, rec.number)
+      if (typeof found === 'object' && found !== null) {
+        limited = found.detail
+        break
+      }
+      missing[rec.key] = found
     }
 
     const next = nextState(s, host, me, [...prs.values()], missing, this.cfg, now)
@@ -400,6 +419,8 @@ export class Watcher {
     let out = prune(next.state, now)
     out = withoutError(out, host)
     if (partial) out = withError(out, host, 'partial', partialDetail(partial), now)
+    // withoutError dropped this host's back-off, so it grows from the one the poll began with.
+    if (limited !== null) out = this.failed(out, host, 'rate-limit', limited, now, s.backoff[host])
     return {
       ...out,
       login: { ...out.login, [host]: me },
@@ -407,14 +428,17 @@ export class Watcher {
     }
   }
 
-  private async lookUp(host: string, owner: string, repo: string, n: number): Promise<PrState | null> {
+  // Null when the state could not be learned; a rate limit is told apart so the lookups stop.
+  private async lookUp(host: string, owner: string, repo: string, n: number): Promise<PrState | null | { detail: string }> {
     // The number comes from the store and goes with -F, which reads a value starting with @ as a file.
     if (!Number.isSafeInteger(n) || n <= 0) return null
+    let out: { exitCode: number; stdout: string; stderr: string }
     try {
-      const out = await this.deps.run(prStateArgv(host, owner, repo, n), { timeoutMs: SEARCH_TIMEOUT_MS })
-      return out.exitCode === 0 ? parsePrState(out.stdout) : null
+      out = await this.deps.run(prStateArgv(host, owner, repo, n), { timeoutMs: SEARCH_TIMEOUT_MS })
     } catch {
       return null
     }
+    if (out.exitCode === 0) return parsePrState(out.stdout)
+    return classifyGhError(out.exitCode, out.stderr, null) === 'rate-limit' ? { detail: `exit ${out.exitCode}` } : null
   }
 }
