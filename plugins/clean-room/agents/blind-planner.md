@@ -61,7 +61,7 @@ Write one file, the one the task file names, with `Write`, once. Use exactly the
 - **Tasks:** in order; for each, the deliverable, the files, the interfaces it consumes and produces, and the test that proves it.
 - **Ordering rationale:** why this order, and what each task leaves working.
 - **Files read:** every file you read, one per line.
-- **Excluded paths seen:** the single word `none`, or a list of anything a call of yours returned from a path the task file excludes, with what you saw. Report it even if it was by accident and even if you did not use it; a result that hides this is worth less than one that admits it. What your session shows you before you start, such as a git status or a memory index, is not yours to report even when it names an out-of-bounds path: the check's record already says that it reaches you.
+- **Excluded paths seen:** the single word `none`, or a list of anything a call of yours returned from a path the task file excludes, with what you saw. Report it even if it was by accident and even if you did not use it; a result that hides this is worth less than one that admits it. What your session shows you before you start, such as a git status or a memory index, is not yours to report even when it names an out-of-bounds path: the check's record already says that it reaches you. A file you may read that mentions an excluded path, as a CLAUDE.md or a README that says where the specs are kept does, is not a sighting either: what counts is what a call returned from inside such a path.
 
 Then return one line saying the file is written.
 
