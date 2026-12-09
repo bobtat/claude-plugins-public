@@ -7,6 +7,7 @@
     "email": ""
   },
   "license": "MIT",
+  "types": "./types/index.d.ts",
   "keywords": [
     "github",
     "pull-requests",

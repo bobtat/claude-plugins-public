@@ -1,5 +1,162 @@
-import type { Register } from 'claude-code'
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
-export const register: Register = (on) => {
-  on('session.start', async ($, e, next) => next(e))
+import { runCommand } from './commands'
+import type { CommandContext } from './commands'
+import { parseConfig } from './config'
+import type { Config } from './config'
+import { clockFrom, kvFrom, runFrom } from './deps'
+import type { Run } from './deps'
+import { emptyState } from './items'
+import { makeNotify } from './notify'
+import { peekLock, peekState } from './store'
+import type { PrWatchView } from './types'
+import { groups, openUrl, Panel, statusText } from './view'
+import { Watcher } from './watcher'
+
+const PANE = { id: 'pr-watch', title: 'PR watch' }
+const VIEW_MS = 15_000
+const HOSTNAME_TIMEOUT_MS = 5_000
+const MACHINE = /^[A-Za-z0-9._-]{1,64}$/
+
+// Change a tag when that value's fields change: a reload then reads what the
+// old code stored as absent instead of misreading it.
+const holderAtom = atom({ plugin: 'pr-watch', key: 'holder' } as const, '', { shape: 'holder-1' })
+const NO_VIEW: PrWatchView = { state: emptyState(), lock: null, health: null }
+const viewAtom = atom({ plugin: 'pr-watch', key: 'view' } as const, NO_VIEW, { shape: 'view-1' })
+
+interface App { ctx: CommandContext; watcher: Watcher; run: Run; platform: string; refresh: () => Promise<void>; timer: { cancel(): void } }
+
+const hex16 = (): string => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('')
+
+async function attempt<T>(job: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await job()
+  } catch {
+    return fallback
+  }
+}
+
+// The holder outlives a reload of this module, so the reloaded code can resume the lock it held.
+async function holderOf($: EngineInterface): Promise<string> {
+  const held = await attempt(() => read($, holderAtom), '')
+  if (held !== '') return held
+  return attempt(() => update($, holderAtom, (h) => (h !== '' ? h : hex16())), hex16())
+}
+
+async function machineOf($: EngineInterface, run: Run): Promise<string> {
+  const named = [
+    await attempt(() => $.env.get('COMPUTERNAME'), undefined),
+    await attempt(() => $.env.get('HOSTNAME'), undefined),
+  ]
+  for (const value of named.map((v) => v?.trim())) {
+    if (value && MACHINE.test(value)) return value
+  }
+  const out = await attempt(() => run(['hostname'], { timeoutMs: HOSTNAME_TIMEOUT_MS }), null)
+  const first = out?.exitCode === 0 ? (out.stdout.split(/\r?\n/)[0] ?? '').trim() : ''
+  return MACHINE.test(first) ? first : 'this machine'
+}
+
+async function toastScript($: EngineInterface, run: Run, platform: string): Promise<string> {
+  const script = `${$.plugin.root}/scripts/toast.ps1`
+  if (platform === 'windows') return script
+  if (platform !== 'wsl') return ''
+  const out = await attempt(() => run(['wslpath', '-w', script], { timeoutMs: HOSTNAME_TIMEOUT_MS }), null)
+  return out?.exitCode === 0 ? out.stdout.trim() : ''
+}
+
+async function boot($: EngineInterface, cfg: Config): Promise<App> {
+  const kv = kvFrom($)
+  const run = runFrom($)
+  const clock = clockFrom($)
+  const holder = await holderOf($)
+  const sessionId = await attempt(() => $.session.id(), 'unknown')
+  const platform = (await attempt(() => $.session.info(), null))?.platform ?? 'unknown'
+  const machine = await machineOf($, run)
+  const scriptPath = await toastScript($, run, platform)
+  const uiNotify = async (text: string, title: string) => (await $.ui.notify(text, { title })).isSent
+  const notify = makeNotify({ run, platform, scriptPath, cfg, uiNotify })
+  const watcher = new Watcher({ kv, run, clock, notify, sessionId, machine, holder }, cfg)
+  const isWatcher = () => watcher.isRunning() || watcher.health().tookOver
+
+  let lastView = ''
+  let lastCount: number | null = null
+  // The only writer of the status line. Never throws: a timer has nowhere to report to.
+  const refreshOnce = async () => {
+    try {
+      const [state, lock, now] = await Promise.all([peekState(kv), peekLock(kv), $.clock.now()])
+      const health = isWatcher() ? watcher.health() : null
+      const view: PrWatchView = { state, lock, health }
+      const json = JSON.stringify(view)
+      if (json !== lastView) {
+        await update($, viewAtom, () => view)
+        lastView = json
+      }
+      $.ui.status(statusText(state, lock, health, now, cfg.pollMinutes))
+      const count = groups(state).needs.length
+      const opens = cfg.openPanel === 'all' || (cfg.openPanel === 'watcher' && watcher.isRunning())
+      if (opens && lastCount !== null && count > lastCount) void $.ui.open(PANE).catch(() => {})
+      lastCount = count
+    } catch {
+      // The next tick tries again.
+    }
+  }
+  // A command's refresh and the timer's run one after the other, so an older
+  // read never lands after a newer one and one rise opens the panel once.
+  let queue = Promise.resolve()
+  const refresh = (): Promise<void> => (queue = queue.then(refreshOnce))
+
+  const ctx: CommandContext = {
+    watcher, kv, run, cfg, notify, isWatcher,
+    openPanel: () => void $.ui.open(PANE).catch(() => {}),
+    now: () => $.clock.now(),
+  }
+  const lock = await peekLock(kv)
+  if (lock !== null && lock.holder === holder && !lock.released) void watcher.resume().then(refresh)
+  await refresh()
+  const timer = $.clock.every(VIEW_MS, () => void refresh())
+  return { ctx, watcher, run, platform, refresh, timer }
+}
+
+export const register: Register = (on, options) => {
+  const cfg = parseConfig(options)
+  let app: App | null = null
+
+  on('session.start', async ($, e, next) => {
+    await $.command.register({
+      name: 'pr-watch',
+      description: 'Watch the pull requests you author: start, stop, status, dismiss <owner/repo#N>, setup',
+      argumentHint: '[start|stop|status|dismiss <ref>|setup]',
+    })
+    app = await attempt(() => boot($, cfg), null)
+    return next(e)
+  })
+
+  on('session.end', async ($, e, next) => {
+    // After /clear or a resume the process and this module go on under a new
+    // session id with no session.start, so the watcher keeps running.
+    if (app && e.reason !== 'clear' && e.reason !== 'resume') {
+      app.timer.cancel()
+      await attempt(() => app!.watcher.stop(), '')
+    }
+    return next(e)
+  })
+
+  on('command.run', { command: 'pr-watch' }, async ($, e) => {
+    if (!app) return { text: 'PR watch is still starting; try again in a moment.', isTextDisplayOnly: true }
+    const ctx: CommandContext = { ...app.ctx, openPanel: () => void $.ui.open(PANE).catch(() => {}) }
+    const text = await attempt(() => runCommand(e.args, ctx), 'PR watch: that command failed; try again.')
+    void app.refresh()
+    return { text, isTextDisplayOnly: true }
+  })
+
+  on('ui.render', { component: 'Pane', requestId: 'pr-watch' }, async ($, e) => {
+    const view = await read($, viewAtom)
+    const now = await $.clock.now()
+    const current = app
+    const onOpen = (url: string) => {
+      if (current) void openUrl(current.run, current.platform, url)
+    }
+    return Panel($.ui.resolve(e), { view, now, hosts: cfg.hosts, columns: e.props.bodyColumns, onOpen })
+  })
 }

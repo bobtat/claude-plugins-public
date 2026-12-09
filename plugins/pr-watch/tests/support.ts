@@ -1,5 +1,9 @@
+import { mock } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
 import type { Clock, Kv, Notice, Notify, NotifyResult, Run } from '../hooks/deps'
-import type { CommentRef, PrSnapshot } from '../hooks/types'
+import type { CommentRef, Item, ItemKind, Lock, PrKey, PrRecord, PrSnapshot, WatchState } from '../hooks/types'
 
 const copy = (value: unknown): unknown => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)))
 
@@ -192,3 +196,148 @@ export function snapshot(over: Partial<PrSnapshot> = {}): PrSnapshot {
     ...over,
   }
 }
+
+// A stored record, built directly.
+export function record(over: Partial<PrRecord> = {}): PrRecord {
+  const host = over.host ?? 'github.com'
+  const owner = over.owner ?? 'acme'
+  const repo = over.repo ?? 'api'
+  const number = over.number ?? 7
+  return {
+    key: `${host}/${owner}/${repo}#${number}`, host, owner, repo, number,
+    url: `https://${host}/${owner}/${repo}/pull/${number}`, title: 'Add a thing',
+    isDraft: false, state: 'OPEN', headSha: 'aaa111',
+    mergeable: 'MERGEABLE', decision: null, checks: 'SUCCESS',
+    seen: '', resolved: {}, isTruncated: false, firstSeen: T0 - DAY, closedAt: null, lookupFailedSince: null,
+    ...over,
+  }
+}
+
+export function item(pr: PrKey, kind: ItemKind = 'feedback', over: Partial<Item> = {}): Item {
+  const anchor = over.anchor ?? 'c1'
+  return { id: `${kind}:${pr}:${anchor}`, pr, kind, reason: kind, anchor, commentIds: [], since: T0 - 30 * MIN, ...over }
+}
+
+export function watchState(records: PrRecord[], items: Item[] = [], over: Partial<WatchState> = {}): WatchState {
+  return {
+    version: 1, started: { 'github.com': true }, login: { 'github.com': 'me' },
+    prs: Object.fromEntries(records.map((r) => [r.key, r])), items, dismissed: {}, notified: {},
+    errors: {}, backoff: {}, watchedOf: {}, lastPoll: T0, ...over,
+  }
+}
+
+export function lock(over: Partial<Lock> = {}): Lock {
+  return {
+    holder: 'other-holder', generation: 1, sessionId: 's-other', machine: 'box-2',
+    startedAt: T0 - DAY, heartbeat: T0, released: false, ...over,
+  }
+}
+
+// $.store beneath the plugin, versioned as the engine's is, over a memoryKv the
+// test can seed and read mid-test (mock.store takes its entries only at the start).
+export function storeOver(on: On, kv: ReturnType<typeof memoryKv>): void {
+  on('store.get', async (_$, e) => {
+    if (!e.isVersioned) return { value: await kv.get(e.key) }
+    return kv.getVersioned(e.key)
+  })
+  on('store.set', async (_$, e) => {
+    if (e.ifVersion === undefined) {
+      const { version } = await kv.getVersioned(e.key)
+      await kv.set(e.key, e.value, version)
+      return { value: undefined }
+    }
+    return { value: await kv.set(e.key, e.value, e.ifVersion) }
+  })
+  on('store.delete', async (_$, e) => {
+    if (e.ifVersion === undefined) {
+      await kv.del(e.key)
+      return { value: undefined }
+    }
+    const isDeleted = await kv.del(e.key, e.ifVersion)
+    return { value: { isDeleted, version: (await kv.getVersioned(e.key)).version } }
+  })
+  on('store.keys', async () => ({ value: await kv.keys() }))
+}
+
+export interface Desk {
+  status: (string | undefined)[]
+  opened: string[]
+  notified: { text: string; title?: string }[]
+  runs: string[][]
+  commands: string[]
+  lastStatus(): string | undefined
+}
+
+// The rest of the engine beneath the plugin. `run` answers $.process.run; left
+// out, gh answers as a signed-in account with no open PRs and anything else fails.
+export function desk(on: On, o: {
+  platform?: string; sessionId?: string; env?: Record<string, string>
+  run?: (argv: string[]) => RunAnswer | 'reject' | undefined
+} = {}): Desk {
+  const d: Desk = {
+    status: [], opened: [], notified: [], runs: [], commands: [],
+    lastStatus: () => d.status[d.status.length - 1],
+  }
+  on('ui.status', (_$, e) => {
+    d.status.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.open', (_$, e) => {
+    d.opened.push(e.id)
+    return { value: { isPlaced: true } }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.notify', (_$, e) => {
+    d.notified.push({ text: e.text, title: e.title })
+    return { value: { isSent: false, reason: 'no-channel' } }
+  })
+  on('session.id', () => ({ value: o.sessionId ?? 's1' }))
+  on('session.info', () => ({
+    value: { transcriptPath: '', platform: (o.platform ?? 'linux') as 'linux', isHosted: false },
+  }))
+  on('command.register', (_$, e) => {
+    d.commands.push(e.name)
+    return { value: { command: e.name } }
+  })
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
+  on('process.run', (_$, e) => {
+    const argv = [...e.argv]
+    d.runs.push(argv)
+    const answer = o.run?.(argv) ?? ghDefault(argv)
+    if (answer === 'reject') return { deny: 'process failed to start' }
+    return {
+      value: {
+        exitCode: answer.exitCode ?? 0, stdout: answer.stdout ?? '', stderr: answer.stderr ?? '',
+        isStdoutTruncated: false, isStderrTruncated: false,
+      },
+    }
+  })
+  mock.env(on, o.env ?? { HOSTNAME: 'box-1' })
+  return d
+}
+
+function ghDefault(argv: string[]): RunAnswer {
+  if (argv[0] !== 'gh') return { exitCode: 1, stderr: 'not stubbed' }
+  if (argv[1] === '--version') return { stdout: 'gh version 2.60.0\n' }
+  if (argv[1] === 'api' && argv[2] === 'user') return { stdout: 'me\n' }
+  if (argv[1] === 'api' && argv[2] === 'graphql') return { stdout: searchPage([], null) }
+  return { exitCode: 1, stderr: 'not stubbed' }
+}
+
+export const command = ($: Engine, args: string): Promise<string> =>
+  $.command.run({
+    command: 'pr-watch', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 160 },
+  }).then((r) => ('text' in r ? String(r.text) : ''))
+
+export const startSession = ($: Engine) => $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+export const PANE = {
+  plugin: 'pr-watch',
+  component: 'Pane',
+  requestId: 'pr-watch',
+  props: {
+    title: 'PR watch', isFocused: false, bodyColumns: 100, placement: 'dock',
+    scroll: { offset: 0, bodyRows: 40 }, view: {},
+  },
+} as const

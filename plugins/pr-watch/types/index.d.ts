@@ -1,0 +1,80 @@
+// The mod's shared types and its PluginState contract, in one file that imports
+// nothing, as a contract must be; hooks/types.ts re-exports them.
+
+export type PrKey = string            // `${host}/${owner}/${repo}#${number}`
+export type Checks = 'SUCCESS' | 'FAILURE' | 'PENDING' | 'NONE'
+export type Mergeable = 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'
+export type Decision = 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null
+export type PrState = 'OPEN' | 'CLOSED' | 'MERGED'
+
+export interface CommentRef {          // in memory only
+  id: string; author: string; isBot: boolean
+  at: string                           // publishedAt (review/thread/issue comment) or submittedAt (review body); createdAt if neither
+  updatedAt: string
+  threadId: string | null              // review thread; null for issue comments and review bodies
+  isResolved: boolean                  // the thread's state; false when threadId is null
+  answersAuthors: string[]             // for my issue comments only: logins @-mentioned, or ['*quote*'] when the body has a quote line; [] otherwise
+}
+export interface PrSnapshot {          // in memory only
+  key: PrKey; host: string; owner: string; repo: string; number: number
+  url: string; title: string; isDraft: boolean; state: PrState
+  headSha: string; headRef: string; baseRef: string
+  mergeable: Mergeable; decision: Decision; checks: Checks
+  comments: CommentRef[]               // thread comments, issue comments, non-empty review bodies (COMMENTED, CHANGES_REQUESTED, APPROVED)
+  lastReviewAt: string | null          // newest submittedAt of a review by someone else that has a body or comments; my reviews and empty COMMENTED reviews are ignored
+  changesRequestedBy: string | null    // id of the CHANGES_REQUESTED review in latestOpinionatedReviews when the decision is CHANGES_REQUESTED
+  requestedByMe: string[]
+  isTruncated: boolean                 // a totalCount exceeded what was fetched
+}
+export interface PrRecord {            // stored, compact
+  key: PrKey; host: string; owner: string; repo: string; number: number
+  url: string; title: string           // cut to 200 characters
+  isDraft: boolean; state: PrState; headSha: string
+  mergeable: Mergeable; decision: Decision; checks: Checks
+  seen: string                         // concatenated 8-hex fingerprints of `${id}@${updatedAt}`, others' comments in the last fetched window only
+  resolved: Record<string, string>     // thread id → fingerprint of its newest comment when it was first seen resolved
+  isTruncated: boolean
+  firstSeen: number; closedAt: number | null
+  lookupFailedSince: number | null     // a missing PR whose state lookup keeps failing
+}
+export type ItemKind =
+  | 'feedback' | 'untrusted-comment' | 'changes-requested' | 'conflict'
+  | 'checks-failed' | 'ready-to-merge' | 'merged' | 'closed' | 'pending-at-start'
+export interface Item {
+  id: string; pr: PrKey; kind: ItemKind
+  reason: string                       // from kinds, counts and logins only
+  anchor: string                       // head SHA, review id, or the newest comment id
+  commentIds: string[]; since: number
+}
+export type HostErrorKind = 'gh-missing' | 'auth' | 'rate-limit' | 'network' | 'timeout' | 'partial' | 'bad-answer'
+export interface HostError { kind: HostErrorKind; detail: string; since: number }   // detail: org logins or a short code, never raw stderr
+export interface WatchState {
+  version: 1
+  started: Record<string, boolean>     // host → first successful poll done
+  login: Record<string, string>
+  prs: Record<PrKey, PrRecord>
+  items: Item[]
+  dismissed: Record<string, number>    // item id → when
+  notified: Record<string, number>     // item id → when
+  errors: Record<string, HostError>
+  backoff: Record<string, { until: number; intervalMs: number }>
+  watchedOf: Record<string, { shown: number; total: number }>   // host → PRs read vs issueCount
+  lastPoll: number
+}
+export interface Lock { holder: string; generation: number; sessionId: string; machine: string; startedAt: number; heartbeat: number; released: boolean }   // never deleted, so the generation only grows
+export type Request = { kind: 'dismiss'; pr: PrKey; itemIds: string[]; at: number }
+export interface Health { saveFailedAt: number | null; notifyFailing: boolean; tookOver: boolean }
+
+// What the view timer last read, for the panel. `health` is the watcher
+// session's own; null in every other session.
+export interface PrWatchView { state: WatchState; lock: Lock | null; health: Health | null }
+
+declare module 'claude-code' {
+  interface PluginState {
+    'pr-watch': {
+      // This session's watch-lock token, kept through a reload of the module.
+      holder: Shaped<string>
+      view: Shaped<PrWatchView>
+    }
+  }
+}

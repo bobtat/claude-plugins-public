@@ -1,0 +1,119 @@
+import type { Config } from './config'
+import type { Kv, Notify, Run } from './deps'
+import { authArgv, orgsArgv } from './github'
+import { addRequest, peekLock, peekState, STALE_MS } from './store'
+import type { PrRecord, WatchState } from './types'
+import { safeLine, statusText } from './view'
+import type { Watcher } from './watcher'
+
+export interface CommandContext {
+  watcher: Watcher; kv: Kv; run: Run; cfg: Config; notify: Notify
+  isWatcher: () => boolean
+  openPanel: () => void
+  now: () => Promise<number>
+}
+
+const USAGE = 'Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | setup'
+const GH_TIMEOUT_MS = 30_000
+const LOGIN = /^[A-Za-z0-9-]{1,39}$/
+
+const short = (r: PrRecord): string => `${r.owner}/${r.repo}#${r.number}`
+
+export async function runCommand(args: string, ctx: CommandContext): Promise<string> {
+  const [verb = '', ...rest] = args.trim().split(/\s+/)
+  switch (verb) {
+    case 'start': return ctx.watcher.start()
+    case 'stop': return ctx.watcher.stop()
+    case 'status': return status(ctx)
+    case 'dismiss': return rest.length === 1 ? dismiss(rest[0]!, ctx) : USAGE
+    case 'setup': return setup(ctx)
+    default: return USAGE
+  }
+}
+
+async function status(ctx: CommandContext): Promise<string> {
+  ctx.openPanel()
+  const [state, lock, now] = await Promise.all([peekState(ctx.kv), peekLock(ctx.kv), ctx.now()])
+  const health = ctx.isWatcher() ? ctx.watcher.health() : null
+  return statusText(state, lock, health, now, ctx.cfg.pollMinutes) ?? 'Not watching anything yet.'
+}
+
+function matching(s: WatchState, ref: string): PrRecord[] | null {
+  const full = /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)#(\d+)$/.exec(ref)
+  const bare = /^#?(\d+)$/.exec(ref)
+  if (!full && !bare) return null
+  const records = Object.values(s.prs)
+  if (bare) return records.filter((r) => r.number === Number(bare[1]))
+  const [, owner, repo, n] = full!
+  return records.filter((r) => r.number === Number(n)
+    && r.owner.toLowerCase() === owner!.toLowerCase() && r.repo.toLowerCase() === repo!.toLowerCase())
+}
+
+async function dismiss(ref: string, ctx: CommandContext): Promise<string> {
+  const shown = safeLine(ref, 60)
+  const s = await peekState(ctx.kv)
+  const found = matching(s, ref)
+  if (found === null) return USAGE
+  if (found.length === 0) return `No watched PR matches ${shown}.`
+  if (found.length > 1) {
+    const list = found.map((r) => `  ${safeLine(short(r), 80)}${hostsDiffer(found) ? ` (${safeLine(r.host, 60)})` : ''}`)
+    return [`More than one watched PR is ${shown}; name one:`, ...list].join('\n')
+  }
+  const rec = found[0]!
+  const itemIds = s.items.filter((i) => i.pr === rec.key && !(i.id in s.dismissed)).map((i) => i.id)
+  if (itemIds.length === 0) return `Nothing on ${safeLine(short(rec), 80)} needs you.`
+  const now = await ctx.now()
+  try {
+    await addRequest(ctx.kv, { kind: 'dismiss', pr: rec.key, itemIds, at: now })
+  } catch {
+    return "Couldn't save the dismissal; the store refused it."
+  }
+  if (ctx.isWatcher()) ctx.watcher.applyRequestsSoon()
+  const lock = await peekLock(ctx.kv)
+  if (lock === null || lock.released || now - lock.heartbeat > STALE_MS) {
+    return 'No watcher is running; this applies when one starts (within 24 hours).'
+  }
+  return 'Dismissed; the list updates within a moment.'
+}
+
+const hostsDiffer = (records: PrRecord[]): boolean => new Set(records.map((r) => r.host)).size > 1
+
+async function gh(ctx: CommandContext, argv: string[]): Promise<{ exitCode: number; stdout: string; stderr: string } | null> {
+  try {
+    return await ctx.run(argv, { timeoutMs: GH_TIMEOUT_MS })
+  } catch {
+    return null
+  }
+}
+
+async function setup(ctx: CommandContext): Promise<string> {
+  const lines: string[] = []
+  const s = await peekState(ctx.kv)
+  const openRecords = Object.values(s.prs).filter((r) => r.closedAt === null && r.state === 'OPEN')
+  for (const host of ctx.cfg.hosts) {
+    const auth = await gh(ctx, authArgv(host))
+    // gh auth status writes to stderr in some versions and stdout in others.
+    const said = auth ? `${auth.stdout}\n${auth.stderr}` : ''
+    const login = /Logged in to \S+ (?:account|as) ([A-Za-z0-9-]+)/.exec(said)?.[1]
+    if (auth?.exitCode !== 0) lines.push(`${host}: not logged in`)
+    else lines.push(login && LOGIN.test(login) ? `${host}: logged in as ${login}` : `${host}: logged in`)
+
+    const orgs = await gh(ctx, orgsArgv(host))
+    if (orgs === null || orgs.exitCode !== 0) lines.push("  orgs: couldn't list")
+    else {
+      const names = orgs.stdout.split('\n').map((l) => l.trim()).filter((l) => LOGIN.test(l))
+      lines.push(`  orgs: ${names.length > 0 ? names.join(', ') : 'none'}`)
+    }
+
+    const repos = [...new Set(openRecords.filter((r) => r.host === host).map((r) => safeLine(`${r.owner}/${r.repo}`, 120)))].sort()
+    lines.push(repos.length > 0 ? `  include: ${repos.join(' ')}` : '  include: no open PRs recorded yet; start watching first')
+  }
+
+  const result = await ctx.notify({ test: true })
+  lines.push(result.ok ? 'Test notification: sent.' : 'Test notification: not sent.')
+  for (const f of result.failures) {
+    const code = f.exitCode === null ? '' : `exit ${f.exitCode}, `
+    lines.push(`  ${safeLine(f.channel, 40)}: ${code}${safeLine(f.stderrLine, 120)}`)
+  }
+  return lines.join('\n')
+}
