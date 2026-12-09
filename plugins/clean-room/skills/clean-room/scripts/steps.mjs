@@ -48,7 +48,7 @@ export function taskText(run, step) {
   lines.push('', 'Do not read or search these paths:', ...new Set(out));
   // A listing from above an excluded folder is refused, so the agent is told where it can start instead.
   const open = listable(run);
-  if (open.folders.length > 0) lines.push('', 'Folders you may list and search:', ...open.folders.map(f => `- ${f}`));
+  if (open.folders.length > 0) lines.push('', 'Folders you may list and search:', ...open.folders.map(f => `- ${f}`), ...(open.moreFolders > 0 ? [`(${open.moreFolders} more folders are not listed)`] : []));
   if (open.files.length > 0) lines.push('', 'Files beside them:', ...open.files.map(f => `- ${f}`), ...(open.more > 0 ? [`(${open.more} more files are not listed)`] : []));
   if (run.references.length > 0) lines.push('', 'Reference files you may read:', ...run.references.map(r => `- ${r}`));
   return lines.join('\n') + '\n';
