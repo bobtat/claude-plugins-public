@@ -61,10 +61,22 @@ export function isWatched(cfg: Config, s: Pick<PrSnapshot, 'owner' | 'repo' | 'n
 }
 
 // FNV-1a, 32 bits: a short stable tag for `${id}@${updatedAt}`, not a security hash.
+// It runs for every comment on every poll, so ASCII text, which GitHub ids and
+// timestamps always are, skips the encoder: below 0x80 a UTF-16 unit is its own UTF-8 byte.
+const encoder = new TextEncoder()
 export function fingerprint(id: string, updatedAt: string): string {
+  const text = `${id}@${updatedAt}`
   let hash = 0x811c9dc5
-  for (const byte of new TextEncoder().encode(`${id}@${updatedAt}`)) {
-    hash = Math.imul(hash ^ byte, 0x01000193) >>> 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code >= 0x80) return fnvBytes(encoder.encode(text))
+    hash = Math.imul(hash ^ code, 0x01000193) >>> 0
   }
+  return hash.toString(16).padStart(8, '0')
+}
+
+function fnvBytes(bytes: Uint8Array): string {
+  let hash = 0x811c9dc5
+  for (const byte of bytes) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0
   return hash.toString(16).padStart(8, '0')
 }

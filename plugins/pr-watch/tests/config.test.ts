@@ -136,6 +136,10 @@ test('fingerprint is FNV-1a 32-bit over `${id}@${updatedAt}`', () => {
   expect(fingerprint('a', '')).toBe('6b253504')
   expect(fingerprint('a', '')).toBe(fnv('a@'))
   expect(fingerprint('', '')).toBe(fnv('@'))
+  // Non-ASCII text takes the encoder path, including after an ASCII prefix and for a surrogate pair.
+  expect(fingerprint('é', '')).toBe(fnv('é@'))
+  expect(fingerprint('PRRC_kwDOAbc', '2026-日本')).toBe(fnv('PRRC_kwDOAbc@2026-日本'))
+  expect(fingerprint('c1', '\u{1F600}')).toBe(fnv('c1@\u{1F600}'))
 })
 
 test('parseConfig drops hosts that start with a dash', () => {
