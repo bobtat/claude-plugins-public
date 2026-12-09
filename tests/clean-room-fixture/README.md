@@ -8,7 +8,7 @@ Every script except `make-fixture.sh`, `runs.mjs` and `check-leak.mjs` starts he
 
 | File | What it does | Agent runs |
 | --- | --- | --- |
-| `repo/` | A toy repository: four source files, a design doc and a plan for a "widget CSV export", and a README that says where the design documents are kept, so a live run shows whether an agent reports that mention as an excluded path seen | |
+| `repo/` | A toy repository: four source files, a design doc and a plan for a "widget CSV export", and a README that says where the design documents are kept. The plan names its spec in its header and in Task 3's `**Files:**` block, both of which reach the judge in the plan's outline. A live run shows whether an agent reports either kind of mention as an excluded path seen | |
 | `forms/` | Two hand-written designs for the fixture's brief, X (a streaming writer) and Y (a queued job), each as prose and under the blind designer's headings | |
 | `make-fixture.sh <dir>` | Copies `repo/` to `<dir>` and commits it once, with the subject `initial` | 0 |
 | `run.sh <copy> <spec\|plan>` | One headless check of the fixture's spec or plan | 3 for the spec, 2 for the plan |
