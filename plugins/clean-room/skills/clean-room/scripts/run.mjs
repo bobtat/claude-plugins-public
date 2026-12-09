@@ -562,14 +562,21 @@ export function ownsAStep(run, id) {
 }
 
 /** Ties a step to the first agent to ask for it. True for that agent, then and afterwards; false for any other. */
-export function own(run, step, id) {
+export function own(run, step, id, again = false) {
+  const file = path.join(stampsDir(run), `${step}.owner`);
   fs.mkdirSync(stampsDir(run), {recursive: true});
   try {
-    fs.writeFileSync(path.join(stampsDir(run), `${step}.owner`), id, {flag: 'wx'});
+    fs.writeFileSync(file, id, {flag: 'wx'});
     return true;
   } catch (e) {
     if (e.code !== 'EEXIST') throw e;
-    return owner(run, step) === id;
+    const holder = owner(run, step);
+    if (holder !== null || again) return holder === id;
+    // The file is made and then filled. Empty for more than a moment, its writer died in between, and left alone
+    // it would refuse every agent this step for good.
+    if (Date.now() - fs.statSync(file).mtimeMs < 2000) return false;
+    fs.rmSync(file, {force: true});
+    return own(run, step, id, true);
   }
 }
 

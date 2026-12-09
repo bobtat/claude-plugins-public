@@ -6,7 +6,7 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {
   canon, same, isInside, below, isExcluded, hasExcludedSegment, runsRoot, ownedByUs, kindOf, findDefaultTarget, initRun, loadRun, addSources,
-  listable, excludedBelow, localDate, openRuns, openRunFor, markRebuild, closeRun, claim, takeOver, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
+  listable, excludedBelow, localDate, own, owner, ownsAStep, openRuns, openRunFor, markRebuild, closeRun, claim, takeOver, claimAge, release, saveRun, writeCheckFile, stamp, hasStamp, logDenial, denials,
 } from './run.mjs';
 import {makeRepo, tmp, reEscape, alt, shortNameOf} from './fixtures.mjs';
 
@@ -360,4 +360,15 @@ test('with no path given, a link whose target is gone is passed over', {skip: pr
   fs.symlinkSync(path.join(repo, 'gone.md'), path.join(repo, 'docs/superpowers/specs/old.md'));
   fs.rmSync(path.join(repo, 'docs/superpowers/plans'), {recursive: true});
   assert.ok(same(findDefaultTarget(repo), spec));
+});
+test('a step is held by the first agent to ask, and an owner file left empty by a hook that died is taken up', () => {
+  const run = {dir: tmp()};
+  assert.equal(own(run, 'alternative-1', 'one'), true); assert.equal(own(run, 'alternative-1', 'one'), true);
+  assert.equal(own(run, 'alternative-1', 'two'), false);
+  assert.equal(owner(run, 'alternative-1'), 'one'); assert.equal(ownsAStep(run, 'one'), true); assert.equal(ownsAStep(run, 'two'), false);
+  const empty = path.join(run.dir, 'stamps/alternative-2.owner'); fs.writeFileSync(empty, '');
+  assert.equal(own(run, 'alternative-2', 'two'), false);                             // its writer may be about to fill it
+  const old = new Date(Date.now() - 60_000); fs.utimesSync(empty, old, old);
+  assert.equal(own(run, 'alternative-2', 'two'), true);
+  assert.equal(owner(run, 'alternative-2'), 'two'); assert.equal(own(run, 'alternative-2', 'one'), false);
 });
