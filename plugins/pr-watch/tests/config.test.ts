@@ -123,3 +123,22 @@ test('recordingNotify records notices and reports failure when asked', async () 
   const bad = recordingNotify(false)
   expect((await bad({ summaryPrs: 2 })).failures).toHaveLength(1)
 })
+
+test('fingerprint is FNV-1a 32-bit over `${id}@${updatedAt}`', () => {
+  const fnv = (text: string): string => {
+    let h = 0x811c9dc5n
+    for (const byte of new TextEncoder().encode(text)) h = ((h ^ BigInt(byte)) * 0x01000193n) & 0xffffffffn
+    return h.toString(16).padStart(8, '0')
+  }
+  expect(fnv('')).toBe('811c9dc5')
+  expect(fnv('a')).toBe('e40c292c')
+  // FNV-1a("a@") = ((0xe40c292c ^ 0x40) * 0x01000193) mod 2^32 = 0x6b253504, worked out separately from both implementations.
+  expect(fingerprint('a', '')).toBe('6b253504')
+  expect(fingerprint('a', '')).toBe(fnv('a@'))
+  expect(fingerprint('', '')).toBe(fnv('@'))
+})
+
+test('parseConfig drops hosts that start with a dash', () => {
+  expect(parseConfig({ hosts: '--hostname ghe.example.test -x' }).hosts).toEqual(['ghe.example.test'])
+  expect(parseConfig({ hosts: '--paginate' }).hosts).toEqual(['github.com'])
+})
