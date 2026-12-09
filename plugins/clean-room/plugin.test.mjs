@@ -125,7 +125,8 @@ test('the judge takes a test that an outline names without describing as present
 test('the README says a search is checked when it is made, and what is refused for its size', () => {
   const r = read('README.md');
   assert.match(r, /made after the check began, or one under `node_modules`/);
-  assert.match(r, /more than 5,000 folders under it is refused/);
+  assert.match(r, /named only when the guard would let a search start there/);
+  assert.match(r, /more than 5,000 folders under it, is left out and the folders inside it are named instead/);
 });
 test('the skill and the README say when an agent may be spawned a second time, and how agents are told apart', () => {
   const s = read('skills/clean-room/SKILL.md'); const r = read('README.md');
