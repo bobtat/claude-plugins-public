@@ -32,10 +32,10 @@ Then:
 
 | Command | What it does |
 |---|---|
-| `/pr-watch start` | Starts watching in this session. If another session holds the watch, says which machine and since when |
-| `/pr-watch stop` | Stops watching and releases the watch |
+| `/pr-watch start` | Starts watching in this session. If another session holds the watch, says which machine, since when, and when the watch frees if that session is gone |
+| `/pr-watch stop` | Stops watching and releases the watch. In a session that is not watching, says which one is |
 | `/pr-watch status` | Opens the panel and prints the status line |
-| `/pr-watch dismiss <owner/repo#N or #N>` | Dismisses what is currently raised on one PR |
+| `/pr-watch dismiss <owner/repo#N or #N>` | Dismisses what is currently raised on one PR. In the watching session the list updates at once; from another session, within about a minute |
 | `/pr-watch setup` | Checks `gh` for each host, lists your open-PR repositories and tests notifications |
 
 ## What it shows
@@ -52,7 +52,7 @@ Status line parts after the counts:
 |---|---|
 | `showing 200 of 340` | More PRs are open than the watcher reads (see Limits) |
 | `gh login expired (host)` | `gh` is no longer signed in to that host; run `gh auth login --hostname host` |
-| `gh not found` | The `gh` CLI is not installed or not on the path |
+| `gh not found` | The `gh` CLI is not installed or not on the path. Checked on the first poll after `/pr-watch start`, and on every poll until it is found |
 | `rate limited (host), retrying` | GitHub is limiting requests; the watcher tries again |
 | `can't reach host` / `host timed out` | A network problem or a slow host |
 | `some orgs need SSO (host)` | An organisation's PRs are hidden until `gh` is authorised for its SSO |
@@ -67,6 +67,7 @@ Whole-line states:
 | `PR watch: watcher stalled, last poll 14 min ago` | The watcher holds the watch but has not polled in over twice the interval |
 | `PR watch: another session took over` | This session lost the watch to another one |
 | `PR watch: can't save state` | The store refused a write |
+| `PR watch: state is from a newer pr-watch` | A later version of pr-watch saved the list; this one leaves it alone and does not poll. Update pr-watch |
 
 Comments from a login that is not in `trustedReviewers` are raised as "untrusted comment", so
 a stranger's comment is never presented as feedback to act on.
@@ -100,8 +101,12 @@ Set in `/config` under `pr-watch`.
   raised again. A comment that becomes unanswered again without a new comment (a thread
   reopened, or your reply scrolled out of view) is not listed again. An edit to the newest
   comment of an item does not notify again.
-- **The store** is shared by all of your Claude Code plugins and holds 4 MiB. pr-watch's state
-  was about 1 MB for 200 busy PRs in testing; that is a measurement, not a bound.
+- **The store** is pr-watch's own and holds 4 MiB. pr-watch's state was about 1 MB for 200
+  busy PRs in testing; that is a measurement, not a bound.
+- **A host removed from `hosts`** has its PRs hidden, not deleted; adding the host back shows
+  them again.
+- **PRs that leave the search but stay open** (for example in an archived repository) are
+  looked up at most once an hour, and at most 10 such lookups run per poll.
 - **The watch lock.** Closing the watcher session releases it. If Claude Code is killed, the
   lock goes stale and another session can start watching after 5 minutes.
 - **Managed policy.** If your organisation sets `allowManagedModsOnly`, user-installed mods are
