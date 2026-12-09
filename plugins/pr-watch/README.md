@@ -1,0 +1,130 @@
+# pr-watch
+
+A Claude Code mod that watches the pull requests you author on GitHub or GitHub Enterprise
+through the `gh` CLI, and raises the ones that need you: new review feedback, requested
+changes, a conflict, failed checks, or a PR that is ready to merge. It shows them in a status
+line and a panel, and sends a desktop notification.
+
+This version watches and tells you. It never writes to GitHub: it does not comment, push or
+merge. Fixing the feedback comes in a later version.
+
+Like cost-ledger, pr-watch is code: a TypeScript hooks module that Claude Code loads and runs
+inside the session, not skills or commands for Claude to read.
+
+## Installation
+
+```
+/plugin marketplace add bobtat/claude-plugins-public
+/plugin install pr-watch@bobtat-public
+```
+
+Then:
+
+1. Sign `gh` in to each host you want watched: `gh auth login --hostname github.com`, and the
+   same for a GitHub Enterprise host such as `ghe.example.test`.
+2. Run `/pr-watch setup` in Claude Code. It reports, for each host, whether `gh` is logged in
+   and as whom, the organisations it can see, and the repositories you have open PRs in, as a
+   value ready to paste into the `include` setting. It also sends a test notification and says
+   why one was not sent.
+3. Run `/pr-watch start` in a terminal you leave open. That session becomes the watcher.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `/pr-watch start` | Starts watching in this session. If another session holds the watch, says which machine and since when |
+| `/pr-watch stop` | Stops watching and releases the watch |
+| `/pr-watch status` | Opens the panel and prints the status line |
+| `/pr-watch dismiss <owner/repo#N or #N>` | Dismisses what is currently raised on one PR |
+| `/pr-watch setup` | Checks `gh` for each host, lists your open-PR repositories and tests notifications |
+
+## What it shows
+
+| Where | What |
+|---|---|
+| Status line | `PR watch: 2 need you · 5 waiting`, with extra parts when something is wrong (see below) |
+| Panel | A "Needs you" list, with each PR's category (feedback, untrusted comment, changes requested, conflict, checks failed, ready to merge, merged, closed, pending feedback) and its age, then "Waiting on reviewers". Each row has a link and an Open button |
+| Notifications | One per newly raised item, naming the PR and the category, for example `acme/api#7 needs you: checks failed`. Never a title or comment text. When many arrive at once, one summary, `3 PRs need you` |
+
+Status line parts after the counts:
+
+| Text | Meaning |
+|---|---|
+| `showing 200 of 340` | More PRs are open than the watcher reads (see Limits) |
+| `gh login expired (host)` | `gh` is no longer signed in to that host; run `gh auth login --hostname host` |
+| `gh not found` | The `gh` CLI is not installed or not on the path |
+| `rate limited (host), retrying` | GitHub is limiting requests; the watcher tries again |
+| `can't reach host` / `host timed out` | A network problem or a slow host |
+| `some orgs need SSO (host)` | An organisation's PRs are hidden until `gh` is authorised for its SSO |
+| `GitHub answered unexpectedly (host)` | The reply could not be read |
+| `notifications failing` | No notifier worked; `/pr-watch setup` shows why |
+
+Whole-line states:
+
+| Text | Meaning |
+|---|---|
+| `PR watch: watcher stopped 12 min ago` | No session is watching; run `/pr-watch start` |
+| `PR watch: watcher stalled, last poll 14 min ago` | The watcher holds the watch but has not polled in over twice the interval |
+| `PR watch: another session took over` | This session lost the watch to another one |
+| `PR watch: can't save state` | The store refused a write |
+
+Comments from a login that is not in `trustedReviewers` are raised as "untrusted comment", so
+a stranger's comment is never presented as feedback to act on.
+
+## Settings
+
+Set in `/config` under `pr-watch`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `hosts` | `github.com` | Hosts to watch, separated by commas or spaces. `gh` must be signed in to each |
+| `include` | empty | Watch only these owners (`acme`), repositories (`acme/api`) or pull requests (`acme/api#7`). Empty watches every PR you author |
+| `exclude` | empty | Never watch these, written as for `include` |
+| `includeDrafts` | off | Watch draft pull requests too |
+| `trustedReviewers` | empty | Logins whose comments are treated as feedback to act on. Comments from anyone else are raised as untrusted |
+| `pollMinutes` | 5 | How often to ask GitHub for changes (at least 2) |
+| `quietMinutes` | 10 | How long a pull request must stay unchanged before a new item for it is raised |
+| `notify` | `on` | `on` sends a desktop notification when a pull request needs you; `off` sends none |
+| `openPanel` | `watcher` | `watcher` opens the panel in the session that watches, `all` in every session, `never` only on request |
+
+## Limits
+
+- **Watches only.** This version tells you what needs you and never writes to GitHub. Fixing
+  comes later.
+- **One watcher per machine.** Each machine keeps its own list. Windows and WSL on the same
+  computer count as two machines, so run the watcher in only one of them.
+- **200 open PRs per host.** If you have more than 200 open PRs on one host, the newer ones
+  are not watched, and the status line says `showing 200 of N`.
+- **Very busy PRs** are marked `(partial)`, because only a bounded window of their comments is
+  read. In such a PR a comment in a busy thread can drop out of the list, or come back and be
+  raised again. A comment that becomes unanswered again without a new comment (a thread
+  reopened, or your reply scrolled out of view) is not listed again. An edit to the newest
+  comment of an item does not notify again.
+- **The store** is shared by all of your Claude Code plugins and holds 4 MiB. pr-watch's state
+  was about 1 MB for 200 busy PRs in testing; that is a measurement, not a bound.
+- **The watch lock.** Closing the watcher session releases it. If Claude Code is killed, the
+  lock goes stale and another session can start watching after 5 minutes.
+- **Managed policy.** If your organisation sets `allowManagedModsOnly`, user-installed mods are
+  refused and pr-watch will not load; ask your administrators.
+- **Notifications.**
+  - Windows: a PowerShell toast, shown under Windows PowerShell's name. A Group Policy
+    execution policy or Constrained Language Mode can block it; `/pr-watch setup` shows why.
+    Claude Code's own notification is the fallback.
+  - WSL: the same toast, sent through `powershell.exe` on the Windows side.
+  - macOS: if notifications are off for the terminal or Script Editor in System Settings,
+    `osascript` succeeds but no banner appears.
+  - Linux: needs `notify-send`.
+
+## Development
+
+```
+claude plugin validate plugins/pr-watch
+claude plugin test plugins/pr-watch
+```
+
+`tsc -p plugins/pr-watch` type-checks it once Claude Code has loaded the mod from the folder
+(for example with `claude --plugin-dir plugins/pr-watch`).
+
+## License
+
+MIT
