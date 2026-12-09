@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {initRun, loadRun, closeRun, addSources, stamp} from './run.mjs';
+import {initRun, loadRun, closeRun, addSources, listable, stamp} from './run.mjs';
 import {stepName, outputFile, taskFile, agentFor, promptFor, stepFromPrompt, taskText, spawnedStep, stuck, unguarded, nextStep, writePacket} from './steps.mjs';
 import {makeRepo, tmp, alt, judgement, agentRan, reEscape} from './fixtures.mjs';
 
@@ -249,4 +249,19 @@ test('a spawn printed again and again with none seen by the guard is refused: ea
   for (let n = 0; n < 5; n++) nextStep(seen);
   stamp(seen, 'alternative-1.spawn'); stamp(seen, 'alternative-1.read');
   for (let n = 0; n < 3; n++) assert.throws(() => nextStep(seen), /is not written yet/);
+});
+test('a task file names two hundred folders at most, the shallowest, and counts the rest', () => {
+  const run = extracted();
+  for (let n = 0; n < 205; n++) fs.mkdirSync(path.join(run.repo, `area${String(n).padStart(3, '0')}`));
+  for (const d of ['deep/.claude', 'deep/a', 'deep/b', 'deep/c']) fs.mkdirSync(path.join(run.repo, d), {recursive: true});
+  const l = listable(run);
+  assert.equal(l.folders.length, 200); assert.ok(l.moreFolders >= 9, String(l.moreFolders));
+  assert.deepEqual(l.folders.filter(f => f.slice(run.repo.length + 1).includes('/')), []);
+  assert.deepEqual(l.folders, [...l.folders].sort());
+  const t = taskText(run, first);
+  const listed = t.slice(t.indexOf('Folders you may list and search:'), t.indexOf('Files beside them:')).split('\n').filter(line => line.startsWith('- '));
+  assert.equal(listed.length, 200);
+  assert.ok(t.includes(`(${l.moreFolders} more folders are not listed)`));
+  assert.equal(listable(extracted()).moreFolders, 0);
+  assert.doesNotMatch(taskText(extracted(), first), /more folders/);
 });
