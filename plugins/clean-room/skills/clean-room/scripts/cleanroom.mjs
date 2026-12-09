@@ -6,7 +6,7 @@ import {parseDoc} from './markdown.mjs';
 import {parseRanges, extract, assertDisjoint, outline} from './extract.mjs';
 import {
   Refusal, runsRoot, canon, same, findDefaultTarget, initRun, loadRun, addSources, setReferences,
-  markRebuild, closeRun, claim, takeOver, release, STALE_CLAIM_MS, localDate, writeCheckFile, stamps, denials,
+  markRebuild, closeRun, claim, takeOver, release, STALE_CLAIM_MS, sleep, localDate, writeCheckFile, stamps, denials,
 } from './run.mjs';
 import {nextStep, stuck, writePacket, readyForJudge, writtenAlternatives} from './steps.mjs';
 import {decideOutcome, buildRecord, appendNote} from './outcome.mjs';
@@ -317,16 +317,29 @@ function note(args) {
   const section = {'--considered': 'considered', '--corrections': 'corrections'}[args[1]];
   if (!section) throw new UsageError('note needs --considered or --corrections');
   if (run.state !== 'closed' || !run.checkFile || !fs.existsSync(run.checkFile)) throw new Refusal('this run has no check file yet; run record first');
-  let text;
-  try {
-    text = appendNote(readText(run.checkFile), section, fs.readFileSync(0, 'utf8'));
-  } catch (e) {
-    throw new Refusal(e.message);
+  const added = fs.readFileSync(0, 'utf8');
+  // Two notes at once would each read the record as it was, and the later one would replace the other's paragraph.
+  // A note takes a moment, so a second one waits for it.
+  let mine = false;
+  for (let tries = 0; !mine && tries < 100; tries++) {
+    mine = claim(run, 'note') || takeOver(run, 'note', STALE_CLAIM_MS);
+    if (!mine) sleep(20);
   }
-  // Replaced in one step: the record above the note must survive a crash in the middle of this.
-  const temp = `${run.checkFile}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, text);
-  fs.renameSync(temp, run.checkFile);
+  if (!mine) throw new Refusal('another note is being written to this record; if that command has died, try again in a minute');
+  try {
+    let text;
+    try {
+      text = appendNote(readText(run.checkFile), section, added);
+    } catch (e) {
+      throw new Refusal(e.message);
+    }
+    // Replaced in one step: the record above the note must survive a crash in the middle of this.
+    const temp = `${run.checkFile}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, text);
+    fs.renameSync(temp, run.checkFile);
+  } finally {
+    release(run, 'note');
+  }
 }
 
 const COMMANDS = {init, list, extract: extractCommand, outline: outlineCommand, next, packet, record, note, close};
