@@ -545,6 +545,9 @@ export function claim(run, what) {
  * @param {number} staleMs the age past which a claim belongs to a command that is no longer running
  */
 export function takeOver(run, what, staleMs) {
+  // A claim its holder gave back is nobody's. Commands waiting on it would otherwise all come here to take it
+  // over, and all but one would be refused for colliding.
+  if (claimAge(run, what) === Infinity) return claim(run, what);
   if (claimAge(run, what) < staleMs) return false;
   const file = path.join(run.dir, `claimed-${what}`);
   const taking = `${file}.taking-over`;

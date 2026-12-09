@@ -328,7 +328,12 @@ function note(args) {
   // A note takes a moment, so a second one waits for it.
   let mine = false;
   for (let tries = 0; !mine && tries < 100; tries++) {
-    mine = claim(run, 'note') || takeOver(run, 'note', STALE_CLAIM_MS);
+    try {
+      mine = claim(run, 'note') || takeOver(run, 'note', STALE_CLAIM_MS);
+    } catch (e) {
+      // Another note is taking a dead one's claim over at this moment; that is one more reason to wait.
+      if (!(e instanceof Refusal)) throw e;
+    }
     if (!mine) sleep(20);
   }
   if (!mine) throw new Refusal('another note is being written to this record; if that command has died, try again in a minute');
