@@ -10,15 +10,18 @@ export function memoryKv(): Kv & {
   peek(key: string): unknown
   bump(key: string): void
   refuseWrites(on: boolean): void
+  refuseReads(on: boolean): void
 } {
   const entries = new Map<string, { value: unknown; version: number }>()
   let counter = 0
   let refusing = false
+  let refusingReads = false
   const refuse = () => {
     if (refusing) throw new Error('store: could not get the lock')
   }
   return {
     async get(key) {
+      if (refusingReads) throw new Error('store: could not read')
       return copy(entries.get(key)?.value)
     },
     async getVersioned(key) {
@@ -53,6 +56,9 @@ export function memoryKv(): Kv & {
     },
     refuseWrites(on) {
       refusing = on
+    },
+    refuseReads(on) {
+      refusingReads = on
     },
   }
 }
