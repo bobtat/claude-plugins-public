@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import {Refusal, hasStamp, listable, sleep} from './run.mjs';
+import {Refusal, hasStamp, listable, entryShown, sleep} from './run.mjs';
 import {sectionBody, takenText, isNoAlternative, buildPacket} from './packet.mjs';
 
 /** @typedef {import('./run.mjs').Run} Run */
@@ -44,7 +44,8 @@ export function taskText(run, step) {
     : [`Brief: ${inRun(run, 'brief.md')}`];
   lines.push(`Write your result to: ${inRun(run, outputFile(step))}`, `Repository root: ${run.repo}`);
   if (step.role === 'alternative' && step.n > 1) lines.push(`Approach already being developed: ${inRun(run, 'taken.md')}`);
-  lines.push('', 'Do not read or search these paths:', ...run.excluded.map(e => `- ${e}`));
+  const out = run.excluded.map(e => entryShown(run, e)).map(e => (e.file ? `- ${e.text} (not named here; a search or a listing of that folder is refused)` : `- ${e.text}`));
+  lines.push('', 'Do not read or search these paths:', ...new Set(out));
   // A listing from above an excluded folder is refused, so the agent is told where it can start instead.
   const open = listable(run);
   if (open.folders.length > 0) lines.push('', 'Folders you may list and search:', ...open.folders.map(f => `- ${f}`));
