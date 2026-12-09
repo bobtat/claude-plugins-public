@@ -36,7 +36,7 @@ It refuses, with a one-line reason, when the file does not exist, when it is not
 | Design doc | three: two blind designers and the judge |
 | Plan | two: one blind planner and the judge |
 
-The count doubles when the judge finds a material problem with the brief and the check is rebuilt once. With `--alternatives 4` and a rebuild, a check is ten agent runs at most. Every agent runs on the session's model.
+The count doubles when the judge finds a material problem with the brief and the check is rebuilt once. With `--alternatives 4` and a rebuild, a check is ten agent runs at most, not counting an agent that is spawned a second time because its first spawn never started. Every agent runs on the session's model.
 
 ## The Outcomes
 
