@@ -151,12 +151,12 @@ test('a brief problem is read whatever list marker or emphasis the judge put rou
   assert.throws(() => parseJudgement(judgement('Approach B', {problems: 'material: no marker'}), labels), /Brief problems/);
 });
 test('an underlined heading moves down a level like any other, and the deepest level stays a heading', () => {
-  assert.equal(demote('Judgement\n=====\ntext\n\nSub\n---\n'), '## Judgement\ntext\n\n### Sub\n');
-  assert.equal(demote('Judgement\r\n==\r\n'), '## Judgement\r\n');
+  assert.equal(demote('Judgement\n=====\ntext\n\nSub\n---\n'), '### Judgement\ntext\n\n### Sub\n');
+  assert.equal(demote('Judgement\r\n==\r\n'), '### Judgement\r\n');
   assert.equal(demote('###### six\n##### five\n'), '###### six\n###### five\n');
   // A rule, a list, a table and a fenced block are not headings.
   for (const same of ['text\n\n---\n\n- a\n- b\n', '- item\n---\n', '# A\n---\n', '```\nx\n===\n```\n', '| a |\n|---|\n| b |\n']) {
-    assert.equal(demote(same), same.replace(/^# A/, '## A'), same);
+    assert.equal(demote(same), same.replace(/^# A/, '### A'), same);
   }
 });
 test('a note cannot bring in a heading by ending its lines with a bare carriage return', () => {
@@ -174,4 +174,23 @@ test('a brief problem names the approaches as the person knows them, not by the 
   // A designer never saw the labels, so those words in its own report are its own.
   const designer = decideOutcome({...base, alternatives: [{n: 1, text: alt(1).replace(/(## Excluded paths seen\n)[^]*$/, '$1- notes/Approach B.md\n')}, base.alternatives[1]]});
   assert.equal(designer.outcome, 'void'); assert.deepEqual(designer.problems, ['- notes/Approach B.md']);
+});
+test('no heading in an agent\'s text reaches the level of the heading it is put under', () => {
+  assert.equal(demote('# CSV export design\n\n## Approach\n### Detail\n'), '### CSV export design\n\n### Approach\n#### Detail\n');
+  assert.equal(demote('# T\n## Approach\n### Detail\nTitle\n===\nSub\n---\n', 3), '#### T\n#### Approach\n##### Detail\n#### Title\n#### Sub\n');
+  assert.equal(demote('##### five\n###### six\n', 3), '###### five\n###### six\n');
+  const titled = n => '# CSV export design\n\nIntro\n===\n\n' + alt(n);
+  const mine = text => text.split('\n').filter(l => /^#{1,3} /.test(l));
+  const r = buildRecord({...verdictArgs, alternatives: [{n: 1, text: titled(1)}, {n: 2, text: alt(2)}], judgement: '# My judgement\n\n' + judgement('Approach B'),
+    previous: {selection, problems: [], alternatives: [{n: 1, text: titled(1)}]}});
+  assert.deepEqual(mine(r).filter(l => /^#{1,2} /.test(l)), ['# Independent check: ' + path.posix.basename(run.target), '## Brief selection', '## Alternative 1', '## Alternative 2', '## Labels', '## Judgement',
+    '## Guard denials', '## First run (brief rebuilt)', "## Author's note"]);
+  const first = r.slice(r.indexOf('## First run (brief rebuilt)'), r.indexOf("## Author's note"));
+  assert.deepEqual(mine(first).filter(l => l.startsWith('### ')), ['### Brief selection', '### Alternative 1']);
+  assert.match(r, /^## Alternative 1\n\n### CSV export design\n\n### Intro\n\n### Approach$/m);
+});
+test('a reported line that would read as a heading in the check file is written so that it does not', () => {
+  const r = buildRecord({...verdictArgs, outcome: 'void', reason: 'x', judgement: null, key: null, problems: ['- seen this', 'Outcome', '---', '# Verdict', '  ====', '- a - b']});
+  const body = r.slice(r.indexOf('## Problems reported'), r.indexOf('## Alternative 1'));
+  assert.equal(body, '## Problems reported\n\n- seen this\nOutcome\n\\---\n\\# Verdict\n  \\====\n- a - b\n\n');
 });

@@ -104,19 +104,21 @@ export function decideOutcome({alternatives, judgement, key, stamps, replay, has
 }
 
 /** Every heading outside a fence gains one #, so embedded text sits below the record's own headings. */
-export function demote(text) {
+export function demote(text, under = 2) {
   const doc = parseDoc(text);
   const lines = [...doc.raw];
-  // Seven # are not a heading, so the deepest level stays where it is.
-  for (const h of doc.headings) if (h.level < 6) lines[h.line - 1] = lines[h.line - 1].replace('#', '##');
-  // A line of = or - under a line of text makes that text a heading as well. It becomes a # heading one level down.
+  // An agent's own title is a level-1 heading, which the shift alone would leave beside the heading it is under.
+  // Seven # are not a heading, so nothing goes deeper than six.
+  const level = from => Math.min(6, Math.max(from + under - 1, under + 1));
+  for (const h of doc.headings) lines[h.line - 1] = lines[h.line - 1].replace(/#+/, '#'.repeat(level(h.level)));
+  // A line of = or - under a line of text makes that text a heading as well, of level 1 or 2. It becomes a # heading.
   const underline = line => /^ {0,3}(=+|-+)[ \t]*\r?\n?$/.exec(line);
   const fenced = n => doc.fences.some(f => n >= f.start && n <= f.end);
   for (let n = 2; n <= doc.raw.length; n++) {
-    const under = underline(doc.raw[n - 1]);
+    const rule = underline(doc.raw[n - 1]);
     const above = doc.raw[n - 2];
-    if (!under || fenced(n) || fenced(n - 1) || above.trim() === '' || underline(above) || /^ {0,3}([-*+>|#]|\d+[.)])/.test(above)) continue;
-    lines[n - 2] = `${under[1][0] === '=' ? '##' : '###'} ${above.trimStart()}`;
+    if (!rule || fenced(n) || fenced(n - 1) || above.trim() === '' || underline(above) || /^ {0,3}([-*+>|#]|\d+[.)])/.test(above)) continue;
+    lines[n - 2] = `${'#'.repeat(level(rule[1][0] === '=' ? 1 : 2))} ${above.trimStart()}`;
     lines[n - 1] = '';
   }
   return lines.join('');
@@ -142,6 +144,8 @@ function selectionLines(run, selection) {
 }
 
 const list = lines => lines.join('\n') + '\n';
+// A reported line is an agent's or the judge's own words. One that would read as a heading in the check file gets a backslash.
+const reportedLines = problems => problems.map(p => p.split('\n').map(l => l.replace(/^(\s*)(?=#|=+\s*$|-+\s*$)/, '$1\\')).join('\n'));
 const AUTHORS_NOTE = "## Author's note";
 const CONSIDERED = '### Previously considered';
 const CORRECTIONS = '### Factual corrections';
@@ -157,7 +161,7 @@ export function buildRecord({run, selection, alternatives, judgement, key, outco
     `## Brief selection\n\n${list(selectionLines(run, selection))}`,
   ];
   if (unplaceable && unplaceable.length > 0) parts.push(`## Could not be placed\n\n${list(unplaceable.map(u => `- ${u}`))}`);
-  if (problems.length > 0) parts.push(`## Problems reported\n\n${list(problems)}`);
+  if (problems.length > 0) parts.push(`## Problems reported\n\n${list(reportedLines(problems))}`);
   for (const a of alternatives) parts.push(`## Alternative ${a.n}\n\n${closed(demote(a.text))}`);
   if (key !== null) {
     const rows = Object.entries(key).map(([label, approach]) => `| ${label} | ${nameFor(approach)} |`);
@@ -173,8 +177,8 @@ export function buildRecord({run, selection, alternatives, judgement, key, outco
     parts.push(`## First run (brief rebuilt)\n\nThe first run's folder could not be read, so its brief, problems and alternatives are not shown.\n`);
   } else if (previous) {
     const first = [`## First run (brief rebuilt)\n`, `### Brief selection\n\n${list(selectionLines(run, previous.selection))}`];
-    if (previous.problems.length > 0) first.push(`### Problems reported\n\n${list(previous.problems)}`);
-    for (const a of previous.alternatives) first.push(`### Alternative ${a.n}\n\n${closed(demote(demote(a.text)))}`);
+    if (previous.problems.length > 0) first.push(`### Problems reported\n\n${list(reportedLines(previous.problems))}`);
+    for (const a of previous.alternatives) first.push(`### Alternative ${a.n}\n\n${closed(demote(a.text, 3))}`);
     parts.push(first.join('\n'));
   }
   parts.push(`${AUTHORS_NOTE}\n\n${CONSIDERED}\n\n${CORRECTIONS}\n`);
