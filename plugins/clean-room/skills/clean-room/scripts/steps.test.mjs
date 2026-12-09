@@ -240,3 +240,13 @@ test('an alternative written with no guard stamp stops the sequence before anoth
   const fine = extracted(); nextStep(fine); agentRan(fine.dir, 'alternative-1', alt(1));
   assert.equal(unguarded(fine), null); nextStep(fine);
 });
+test('a spawn printed again and again with none seen by the guard is refused: each round would cost an agent run', () => {
+  const run = extracted();
+  for (let n = 0; n < 5; n++) assert.equal(nextStep(run).agent, 'clean-room:blind-designer');
+  assert.throws(() => nextStep(run), /printed the spawn of alternative-1 5 times and the guard has seen none.*close /);
+  // Once the guard has seen the spawn, asking again is the wait for an agent, which is not counted.
+  const seen = extracted();
+  for (let n = 0; n < 5; n++) nextStep(seen);
+  stamp(seen, 'alternative-1.spawn'); stamp(seen, 'alternative-1.read');
+  for (let n = 0; n < 3; n++) assert.throws(() => nextStep(seen), /is not written yet/);
+});

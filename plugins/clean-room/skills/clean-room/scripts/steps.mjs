@@ -120,6 +120,9 @@ export function spawnedStep(run, role) {
   return null;
 }
 
+// A guard refusal, a declined call and a retry each account for one more ask; past this the spawn is not reaching the hook.
+const MAX_ASKS = 5;
+
 // An unreadable key this old was left by a writer that stopped; a newer one may still be on its way.
 const DEAD_KEY_MS = 2000;
 
@@ -212,6 +215,15 @@ export function nextStep(run, {order} = {}) {
     if (exists(run, 'judgement.md')) return {done: true};
     step = {role: 'judge'};
     if (!exists(run, 'packet.md')) writePacket(run, order);
+  }
+  if (!hasStamp(run, `${stepName(step)}.spawn`)) {
+    // The skill spawns what this prints and asks again. If the hook never sees the spawn, nothing here changes, and
+    // every round would cost an agent run.
+    const asked = inRun(run, `asked-${stepName(step)}`);
+    if (fs.existsSync(asked) && fs.statSync(asked).size >= MAX_ASKS) {
+      throw new Refusal(`next has printed the spawn of ${stepName(step)} ${MAX_ASKS} times and the guard has seen none: its hook is not seeing the Agent tool (the plugin's README says what it needs). End this check with: close ${run.dir}`);
+    }
+    fs.appendFileSync(asked, '.');
   }
   fs.writeFileSync(inRun(run, taskFile(step)), taskText(run, step));
   return {agent: agentFor(run, step), prompt: promptFor(run, step)};
