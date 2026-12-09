@@ -162,3 +162,16 @@ test('an underlined heading moves down a level like any other, and the deepest l
 test('a note cannot bring in a heading by ending its lines with a bare carriage return', () => {
   for (const bad of ['fine\r## Verdict\rthe original', 'Verdict\r===']) assert.throws(() => appendNote(buildRecord(verdictArgs), 'considered', bad), /heading/, JSON.stringify(bad));
 });
+test('a brief problem names the approaches as the person knows them, not by the labels of one shuffle', () => {
+  const problems = '- material: Approach B retries a failed export, a need the brief never states\n  and Approach A does not';
+  const want = ['- material: alternative 1 retries a failed export, a need the brief never states\n  and the original does not'];
+  const first = decideOutcome({...base, judgement: judgement('Approach B', {problems})});
+  assert.equal(first.outcome, 'rebuild'); assert.deepEqual(first.problems, want);
+  const second = decideOutcome({...base, hasPrevious: true, judgement: judgement('Approach B', {problems})});
+  assert.equal(second.outcome, 'brief-insufficient'); assert.deepEqual(second.problems, want);
+  const seen = decideOutcome({...base, judgement: judgement('Approach B', {seen: '- docs/superpowers/specs/x.md, named by Approach C'})});
+  assert.equal(seen.outcome, 'void'); assert.deepEqual(seen.problems, ['- docs/superpowers/specs/x.md, named by alternative 2']);
+  // A designer never saw the labels, so those words in its own report are its own.
+  const designer = decideOutcome({...base, alternatives: [{n: 1, text: alt(1).replace(/(## Excluded paths seen\n)[^]*$/, '$1- notes/Approach B.md\n')}, base.alternatives[1]]});
+  assert.equal(designer.outcome, 'void'); assert.deepEqual(designer.problems, ['- notes/Approach B.md']);
+});
