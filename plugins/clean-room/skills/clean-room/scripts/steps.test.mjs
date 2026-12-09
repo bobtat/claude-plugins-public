@@ -6,7 +6,7 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {initRun, loadRun, closeRun, addSources, stamp} from './run.mjs';
-import {stepName, outputFile, taskFile, agentFor, promptFor, stepFromPrompt, taskText, spawnedStep, stuck, nextStep, writePacket} from './steps.mjs';
+import {stepName, outputFile, taskFile, agentFor, promptFor, stepFromPrompt, taskText, spawnedStep, stuck, unguarded, nextStep, writePacket} from './steps.mjs';
 import {makeRepo, tmp, alt, judgement, agentRan, reEscape} from './fixtures.mjs';
 
 // A run that has been through extract: a brief and an original, nothing else.
@@ -226,4 +226,17 @@ test('a task file does not name a source file kept outside specs and plans', () 
   const closed = loadRun(run.dir); closeRun(closed);
   const again = initRun({target: closed.target, cwd: closed.repo, root: path.dirname(closed.dir), replay: closed.dir});
   assert.doesNotMatch(taskText(again, {role: 'judge'}), /queue/);
+});
+test('an alternative written with no guard stamp stops the sequence before another agent is spawned', () => {
+  for (const missing of ['spawn', 'read', 'both']) {
+    const run = extracted();
+    nextStep(run); agentRan(run.dir, 'alternative-1', alt(1));
+    for (const kind of missing === 'both' ? ['spawn', 'read'] : [missing]) fs.rmSync(path.join(run.dir, 'stamps', `alternative-1.${kind}`));
+    const stamp = `alternative-1.${missing === 'read' ? 'read' : 'spawn'}`;
+    assert.equal(unguarded(run), `the guard left no ${stamp} stamp for alternative-1.md, so isolation cannot be shown`);
+    assert.throws(() => nextStep(run), new RegExp(`no ${reEscape(stamp)} stamp.*the check is void.*run record --failed$`));
+    assert.equal(fs.existsSync(path.join(run.dir, 'task-alternative-2.md')), false);
+  }
+  const fine = extracted(); nextStep(fine); agentRan(fine.dir, 'alternative-1', alt(1));
+  assert.equal(unguarded(fine), null); nextStep(fine);
 });

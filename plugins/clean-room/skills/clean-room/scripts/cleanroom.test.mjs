@@ -427,3 +427,20 @@ test('a note waits out another note, is refused while one holds on, and takes ov
   ok(e.run(['note', dir, '--considered'], 'Let in.'));
   assert.equal(fs.existsSync(claimFile), false);
 });
+test('an alternative that no guard stamp covers ends the check as void at once, through next and record --failed', () => {
+  const e = setup(); const dir = e.designRun();
+  e.json(['next', dir]);
+  fs.writeFileSync(path.join(dir, 'alternative-1.md'), alt(1));               // as an agent writes it when the hook does not run
+  const refused = e.run(['next', dir]);
+  assert.equal(refused.status, 2); assert.match(refused.stderr, /no alternative-1\.spawn stamp.*run record --failed\s*$/);
+  const out = e.json(['record', dir, '--failed']);
+  assert.equal(out.outcome, 'void'); assert.match(out.reason, /no alternative-1\.spawn stamp/);
+  assert.match(fs.readFileSync(out.checkFile, 'utf8'), /^Outcome: void — the guard left no alternative-1\.spawn stamp/m);
+  ok(e.run(['init', e.spec]));
+});
+test('a replay, whose alternatives are copied and never spawned, is not stopped for their stamps', () => {
+  const e = setup();
+  const first = e.designRun(); e.judged(first, 'alternative-1'); ok(e.run(['record', first]));
+  const dir = e.start(e.spec, '--replay', first);
+  assert.equal(e.json(['next', dir]).agent, 'clean-room:judge');
+});

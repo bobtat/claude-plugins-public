@@ -8,7 +8,7 @@ import {
   Refusal, runsRoot, canon, same, findDefaultTarget, initRun, loadRun, addSources, setReferences,
   markRebuild, closeRun, claim, takeOver, release, STALE_CLAIM_MS, sleep, localDate, writeCheckFile, stamps, denials,
 } from './run.mjs';
-import {nextStep, stuck, writePacket, readyForJudge, writtenAlternatives} from './steps.mjs';
+import {nextStep, stuck, unguarded, writePacket, readyForJudge, writtenAlternatives} from './steps.mjs';
 import {decideOutcome, buildRecord, appendNote} from './outcome.mjs';
 
 const USAGE = `usage: cleanroom.mjs <command>
@@ -249,6 +249,12 @@ function record(args) {
   }
 
   if (flag === '--failed') {
+    // The outcome is the script's to name: an agent that wrote with no guard stamp is a check that cannot show isolation.
+    const bare = unguarded(run);
+    if (bare !== null) {
+      const checkFile = recording(run, () => writeRecord(run, {outcome: 'void', reason: bare}));
+      return print({outcome: 'void', reason: bare, checkFile, verdict: null, problems: []});
+    }
     const reason = stuck(run);
     if (reason === null) throw new Refusal('nothing has failed: --failed is for a run whose agent left no usable output');
     const checkFile = recording(run, () => writeRecord(run, {outcome: 'failed', reason}));
