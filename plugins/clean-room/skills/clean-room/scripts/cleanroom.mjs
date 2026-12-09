@@ -6,7 +6,7 @@ import {parseDoc} from './markdown.mjs';
 import {parseRanges, extract, assertDisjoint, outline} from './extract.mjs';
 import {
   Refusal, runsRoot, canon, same, findDefaultTarget, initRun, loadRun, addSources, setReferences,
-  markRebuild, closeRun, claim, takeOver, release, localDate, writeCheckFile, stamps, denials,
+  markRebuild, closeRun, claim, takeOver, release, STALE_CLAIM_MS, localDate, writeCheckFile, stamps, denials,
 } from './run.mjs';
 import {nextStep, stuck, writePacket, readyForJudge, writtenAlternatives} from './steps.mjs';
 import {decideOutcome, buildRecord, appendNote} from './outcome.mjs';
@@ -216,9 +216,6 @@ function writeRecord(run, {outcome, reason, problems = [], judgement = null, key
   closeRun(run, runsRoot());
   return run.checkFile;
 }
-
-// A record takes well under a second, so a claim this old belongs to a command that died.
-const STALE_CLAIM_MS = 60_000;
 
 // Runs `work` as the one command recording this run. A failure gives the claim back, so the
 // command can be run again; without that, a full disk would leave a run nothing could end.
