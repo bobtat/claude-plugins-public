@@ -63,7 +63,7 @@ Write one file, the one the task file names, with `Write`, once. Use exactly the
 - **What this trades off:** what the approach gives up to get what it gets.
 - **Risks and unknowns:** what could make it fail, and what you could not establish from the brief or the code.
 - **Files read:** every file you read, one per line.
-- **Excluded paths seen:** the single word `none`, or a list of anything a call of yours returned from a path the task file excludes, with what you saw. Report it even if it was by accident and even if you did not use it; a result that hides this is worth less than one that admits it. What your session shows you before you start, such as a git status or a memory index, is not yours to report even when it names an out-of-bounds path: the check's record already says that it reaches you.
+- **Excluded paths seen:** the single word `none`, or a list of anything a call of yours returned from a path the task file excludes, with what you saw. Report it even if it was by accident and even if you did not use it; a result that hides this is worth less than one that admits it. What your session shows you before you start, such as a git status or a memory index, is not yours to report even when it names an out-of-bounds path: the check's record already says that it reaches you. A file you may read that mentions an excluded path, as a CLAUDE.md or a README that says where the specs are kept does, is not a sighting either: what counts is what a call returned from inside such a path.
 
 Then return one line saying the file is written.
 
