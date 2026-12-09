@@ -1,4 +1,5 @@
 import type { Clock, Kv, Notice, Notify, NotifyResult, Run } from '../hooks/deps'
+import type { CommentRef, PrSnapshot } from '../hooks/types'
 
 const copy = (value: unknown): unknown => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)))
 
@@ -157,4 +158,31 @@ export function searchPage(nodes: object[], next: string | null, issueCount = no
   return JSON.stringify({
     data: { search: { issueCount, pageInfo: { hasNextPage: next !== null, endCursor: next }, nodes } },
   })
+}
+
+export const T0 = Date.parse('2026-12-01T12:00:00Z')
+export const MIN = 60_000
+export const DAY = 24 * 60 * MIN
+export const iso = (ms: number): string => new Date(ms).toISOString()
+
+// A comment as github.ts produces it; `ago` is minutes before T0.
+export function comment(id: string, author: string, ago: number, over: Partial<CommentRef> = {}): CommentRef {
+  const at = iso(T0 - ago * MIN)
+  return { id, author, isBot: false, at, updatedAt: at, threadId: null, isResolved: false, answersAuthors: [], ...over }
+}
+
+// A parsed PR as parseSearch would give it, built directly.
+export function snapshot(over: Partial<PrSnapshot> = {}): PrSnapshot {
+  const host = over.host ?? 'github.com'
+  const owner = over.owner ?? 'acme'
+  const repo = over.repo ?? 'api'
+  const number = over.number ?? 7
+  return {
+    key: `${host}/${owner}/${repo}#${number}`, host, owner, repo, number,
+    url: `https://${host}/${owner}/${repo}/pull/${number}`, title: 'Add a thing', isDraft: false, state: 'OPEN',
+    headSha: 'aaa111', headRef: 'feature', baseRef: 'main',
+    mergeable: 'MERGEABLE', decision: null, checks: 'PENDING',
+    comments: [], lastReviewAt: null, changesRequestedBy: null, requestedByMe: [], isTruncated: false,
+    ...over,
+  }
 }
