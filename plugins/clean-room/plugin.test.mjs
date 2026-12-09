@@ -145,3 +145,6 @@ test('the README names the Claude Code version the guard needs, and the skill sa
   assert.match(read('skills/clean-room/SKILL.md'), /`has seen none`[^\n]*`close <run>`/);
   assert.equal(JSON.parse(read('hooks/hooks.json')).hooks.PreToolUse[0].matcher, 'Read|Grep|Glob|Write|Agent');
 });
+test('the README says the record names files without the person\'s folders', () => {
+  assert.match(read('README.md'), /relative to the repository[^\n]*`<run>`[^\n]*`~`/);
+});

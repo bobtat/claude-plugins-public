@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import {initRun, canon} from './run.mjs';
-import {seenExcluded, parseJudgement, decideOutcome, demote, buildRecord, appendNote} from './outcome.mjs';
+import {seenExcluded, parseJudgement, decideOutcome, demote, buildRecord, appendNote, withoutHome} from './outcome.mjs';
 import {makeRepo, tmp, alt, judgement, reEscape} from './fixtures.mjs';
 
 const labels = ['Approach A', 'Approach B', 'Approach C'];
@@ -193,4 +193,23 @@ test('a reported line that would read as a heading in the check file is written 
   const r = buildRecord({...verdictArgs, outcome: 'void', reason: 'x', judgement: null, key: null, problems: ['- seen this', 'Outcome', '---', '# Verdict', '  ====', '- a - b']});
   const body = r.slice(r.indexOf('## Problems reported'), r.indexOf('## Alternative 1'));
   assert.equal(body, '## Problems reported\n\n- seen this\nOutcome\n\\---\n\\# Verdict\n  \\====\n- a - b\n\n');
+});
+test('the record does not spell out the person\'s folders: paths are relative to the repository, and the run and home folders are named', () => {
+  const home = path.dirname(run.repo);                                    // the folder above the repository stands in for the home folder
+  // A backslash separates folders on Windows only, so elsewhere these spellings are the plain ones again.
+  const s = process.platform === 'win32' ? '\\' : '/';
+  const back = p => p.replaceAll('/', s);
+  const text = n => alt(n).replace(/(## Files read\n)/, `$1- ${run.repo}/src/a.js\n- ${back(run.repo)}${s}src${s}b.js\n- ${JSON.stringify(back(run.repo) + `${s}src${s}c.js`)}\n- ${run.repo}\n- ${run.dir}/brief.md\n- ${home}/notes/x.md\n- ${run.repo}-other/y.js\n`);
+  const r = buildRecord({...verdictArgs, home, alternatives: [{n: 1, text: text(1)}, {n: 2, text: alt(2)}], judgement: judgement('Approach B') + `\nSee ${run.repo}/src/a.js.\n`,
+    denials: [`2026-12-08T00:00:00Z\tclean-room:blind-designer\tRead\t${run.repo}/docs/superpowers/specs/x.md`],
+    previous: {selection, problems: [`- material: ${run.repo}/src/a.js is missing`], alternatives: [{n: 1, text: text(1)}]}});
+  const fold = s => (process.platform === 'win32' ? s.toLowerCase() : s);
+  for (const secret of [home, back(home), JSON.stringify(back(home)).slice(1, -1)]) assert.ok(!fold(r).includes(fold(secret)), secret);
+  for (const kept of ['- src/a.js\n', `- src${s}b.js\n`, `- ${JSON.stringify(`src${s}c.js`)}\n`, '- .\n', '- <run>/brief.md\n', '- ~/notes/x.md\n', '\tRead\tdocs/superpowers/specs/x.md', 'See src/a.js.', '- material: src/a.js is missing']) assert.ok(r.includes(kept), `${JSON.stringify(kept)} in the record`);
+  assert.match(r, /^- ~[\\/].*-other\/y\.js$/m);                           // a neighbour whose name starts like the repository's is not inside it
+  if (process.platform === 'win32') assert.ok(!withoutHome(run, `x ${run.repo.toUpperCase()}/SRC/A.JS`, home).includes(run.repo.toUpperCase()));
+  // A repository or home that is a drive root or / is too short to tell from ordinary text.
+  assert.equal(withoutHome({...run, repo: '/', dir: '/r/1'}, 'a / b /r/x C:/ d', 'C:/'), 'a / b /r/x C:/ d');
+  // A home one folder deep is still a home, and is not found in the middle of another path.
+  assert.equal(withoutHome({...run, repo: '/work/repo', dir: '/r/1'}, 'see /root/y and /var/root/x and file:///root/z', '/root'), 'see ~/y and /var/root/x and file://~/z');
 });
