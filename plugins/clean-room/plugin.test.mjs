@@ -150,6 +150,15 @@ test('each agent is told that an allowed file which mentions an excluded path is
     assert.match(read(`agents/${name}.md`), /\*\*Excluded paths seen:\*\*[^\n]*A file you may read[^\n]*mentions[^\n]*is not a sighting/, name);
   }
 });
+test('each agent is told to leave out a name its own inputs give it, as a plan\'s outline gives its spec', () => {
+  const inputs = {'blind-designer': 'your brief', 'blind-planner': 'your brief', judge: 'your packet'};
+  for (const [name, input] of Object.entries(inputs)) {
+    const rule = read(`agents/${name}.md`).split('\n').find(l => l.startsWith('- **Excluded paths seen:**'));
+    assert.ok(rule.includes(`Nor is a name in your task file`) && rule.includes(input), name);
+    assert.match(rule, /name its spec|names its spec/, name);
+    assert.match(rule, /do not list it even to say that it is not a sighting/, name);
+  }
+});
 test('the README says the record names files without the person\'s folders', () => {
   assert.match(read('README.md'), /relative to the repository[^\n]*`<run>`[^\n]*`~`/);
 });
