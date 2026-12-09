@@ -134,3 +134,6 @@ test('the skill and the README say when an agent may be spawned a second time, a
   assert.match(r, /A second spawn is let through only when the first never read its task/);
   assert.match(r, /ties a task to the first agent that reads it[^\n]*sends no id is held by agent type alone/);
 });
+test('the README says a check that is already void spawns nothing more', () => {
+  assert.match(read('README.md'), /`next` stops at the first alternative written without its stamps/);
+});

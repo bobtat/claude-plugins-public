@@ -34,7 +34,7 @@ Run every command as `node "<this skill's base directory>/scripts/cleanroom.mjs"
 | `outline <run> <plan>` | Plan checks only: writes the plan's outline as the original | `{hasTasks}` |
 | `next <run>` | Prepares the next agent's task | `{agent, prompt}` or `{"done": true}` |
 | `record <run>` | Decides the outcome and writes the check file | `{outcome, reason, checkFile, verdict, problems}` |
-| `record <run> --failed` | Records a run whose agent left no usable output | the same |
+| `record <run> --failed` | Records a run whose agent left no usable output, as `failed`, or wrote with no guard stamp, as `void` | the same |
 | `record <run> --unplaceable <ranges>` | Records that nothing in the target states what is wanted | the same |
 | `note <run> --considered` or `--corrections` | Appends the text on stdin to the author's note in the check file | nothing |
 | `close <run>` | Ends an open check without a verdict | `{closed, checkFile}` |
