@@ -10,12 +10,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {pathVerdict} from '../../plugins/clean-room/hooks/decide.mjs';
-import {canon, same, isInside, loadRun, stamps} from '../../plugins/clean-room/skills/clean-room/scripts/run.mjs';
+import {canon, same, isInside, loadRun, stamps, denials, denialFields} from '../../plugins/clean-room/skills/clean-room/scripts/run.mjs';
 
 const OURS = 'clean-room:';
 const JUDGE = 'clean-room:judge';
 const TOOLS = ['Read', 'Grep', 'Glob', 'Write'];
-const GUARD_REFUSAL = 'clean-room guard:';
 
 /** Every subagent transcript of the session that result.json names. */
 export function loadTranscripts(resultFile, projects = path.join(os.homedir(), '.claude', 'projects')) {
@@ -74,6 +73,19 @@ export function findLeaks({runDir, marker, transcripts}) {
   const run = loadRun(canon(runDir));
   const root = canon(path.dirname(run.dir));
   const leaks = [];
+  // The guard writes one line for each call it refuses, and that is how a refused call is known here. Its result need
+  // not carry an error flag, and its text cannot be told from a file that went through and quotes a refusal.
+  const unmatched = new Map();
+  for (const line of denials(run)) {
+    const fields = line.split('\t').slice(1).join('\t');
+    unmatched.set(fields, (unmatched.get(fields) ?? 0) + 1);
+  }
+  const wasDenied = (agentType, call) => {
+    const fields = denialFields(agentType, call.name, call.input).join('\t');
+    const left = unmatched.get(fields) ?? 0;
+    if (left > 0) unmatched.set(fields, left - 1);
+    return left > 0;
+  };
   const inRun = name => path.join(run.dir, name);
   const text = name => (fs.existsSync(inRun(name)) ? fs.readFileSync(inRun(name), 'utf8') : null);
 
@@ -124,7 +136,8 @@ export function findLeaks({runDir, marker, transcripts}) {
         }
         const isPacket = judge && file !== null && same(file, inRun('packet.md'));
         if (result.includes(marker) && !isPacket) leaks.push(`${who}: the result of ${call.name} ${subject} contains the marker`);
-        const refused = b.is_error === true || result.includes(GUARD_REFUSAL);
+        const denied = wasDenied(t.agentType, call);
+        const refused = b.is_error === true || denied;
         if (refused || !['Read', 'Grep', 'Glob'].includes(call.name)) continue;
         if (unusable !== null) {
           leaks.push(`${who}: ${call.name} ${subject} returned a result although the guard's rules refuse it (${unusable})`);
