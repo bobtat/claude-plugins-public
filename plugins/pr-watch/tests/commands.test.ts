@@ -22,13 +22,19 @@ function world(o: { answer?: (argv: string[]) => RunAnswer | 'reject'; notify?: 
   const notify = o.notify ?? recordingNotify()
   const clock = fakeClock(T0)
   const watcher = new Watcher({ kv, run, clock, notify, sessionId: 's1', machine: 'box-1', holder: 'h1' }, cfg)
+  if (o.isWatcher) watcher.isRunning = () => true
   const applied: number[] = []
-  watcher.applyRequestsSoon = () => void applied.push(1)
+  const refreshed: number[] = []
+  watcher.applyRequestsSoon = async () => {
+    await Promise.resolve()
+    applied.push(1)
+  }
   let panels = 0
   const ctx: CommandContext = {
     watcher, kv, run, cfg, notify,
     isWatcher: () => o.isWatcher ?? false,
     openPanel: () => void panels++,
+    refresh: async () => void refreshed.push(applied.length),
     now: async () => T0,
   }
   kv.seed(STATE_KEY, watchState(
@@ -37,7 +43,11 @@ function world(o: { answer?: (argv: string[]) => RunAnswer | 'reject'; notify?: 
     { dismissed: { [`feedback:${W7}:c1`]: T0 - MIN } },
   ))
   kv.seed(LOCK_KEY, lock({ heartbeat: T0 - MIN }))
-  return { kv, run, ctx, applied, panels: () => panels }
+  return { kv, run, ctx, applied, refreshed, panels: () => panels }
+}
+
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve()
 }
 
 async function requests(kv: ReturnType<typeof memoryKv>): Promise<Request[]> {
@@ -47,7 +57,8 @@ async function requests(kv: ReturnType<typeof memoryKv>): Promise<Request[]> {
 
 test('dismiss <ref>: an exact owner/repo#N sends that PR\'s current items', async () => {
   const { kv, ctx, applied } = world()
-  expect(await runCommand('dismiss acme/api#7', ctx)).toBe('Dismissed; the list updates within a moment.')
+  // From a viewer: the watcher applies it on its next heartbeat, once a minute.
+  expect(await runCommand('dismiss acme/api#7', ctx)).toBe('Dismissed; the list updates within about a minute.')
   expect(await requests(kv)).toEqual([{
     kind: 'dismiss', pr: K7, itemIds: [`feedback:${K7}:c1`, `conflict:${K7}:aaa111`], at: T0,
   }])
@@ -56,8 +67,8 @@ test('dismiss <ref>: an exact owner/repo#N sends that PR\'s current items', asyn
 
 test('dismiss <ref>: a unique #N or N is enough', async () => {
   const { kv, ctx } = world()
-  expect(await runCommand('dismiss #8', ctx)).toBe('Dismissed; the list updates within a moment.')
-  expect(await runCommand('dismiss 8', ctx)).toBe('Dismissed; the list updates within a moment.')
+  expect(await runCommand('dismiss #8', ctx)).toBe('Dismissed; the list updates within about a minute.')
+  expect(await runCommand('dismiss 8', ctx)).toBe('Dismissed; the list updates within about a minute.')
   expect((await requests(kv)).map((r) => r.pr)).toEqual([K8, K8])
 })
 
@@ -88,10 +99,37 @@ test('dismiss <ref>: from a viewer with no watcher it waits for one', async () =
   expect(await requests(kv)).toHaveLength(3)
 })
 
-test('dismiss <ref>: in the watcher session it is applied at once', async () => {
-  const { ctx, applied } = world({ isWatcher: true })
+test('dismiss <ref>: in the watcher session it is applied at once and the view refreshed after', async () => {
+  const { ctx, applied, refreshed } = world({ isWatcher: true })
   expect(await runCommand('dismiss acme/api#8', ctx)).toBe('Dismissed; the list updates within a moment.')
+  await settle()
   expect(applied).toEqual([1])
+  expect(refreshed).toEqual([1])
+})
+
+test('dismiss <ref>: a lock with a heartbeat far in the future is no watcher', async () => {
+  const { kv, ctx } = world()
+  kv.seed(LOCK_KEY, lock({ heartbeat: T0 + 6 * MIN }))
+  expect(await runCommand('dismiss acme/api#7', ctx)).toBe('No watcher is running; this applies when one starts (within 24 hours).')
+})
+
+test('status and dismiss leave out a host removed from the settings', async () => {
+  const { kv, ctx } = world()
+  const G3 = 'ghe.example.test/acme/api#3'
+  kv.seed(STATE_KEY, watchState(
+    [record(), record({ host: 'ghe.example.test', number: 3 })],
+    [item(K7), item(G3)],
+    { errors: { 'ghe.example.test': { kind: 'auth', detail: '', since: T0 } } },
+  ))
+  expect(await runCommand('status', ctx)).toBe('PR watch: 1 need you · 0 waiting')
+  expect(await runCommand('dismiss #3', ctx)).toBe('No watched PR matches #3.')
+  expect(await requests(kv)).toEqual([])
+})
+
+test('status says when the state is from a newer pr-watch', async () => {
+  const { kv, ctx } = world()
+  kv.seed(STATE_KEY, { version: 2 })
+  expect(await runCommand('status', ctx)).toBe('PR watch: state is from a newer pr-watch')
 })
 
 test('dismiss <ref>: a store that refuses the request says so', async () => {

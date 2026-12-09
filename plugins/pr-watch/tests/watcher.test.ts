@@ -108,6 +108,10 @@ const lockOf = (kv: { peek(k: string): unknown }) => kv.peek(LOCK_KEY) as Lock
 const searches = (run: { calls: string[][] }) => run.calls.filter(isSearch)
 const one = (over: object = {}) => ({ stdout: searchPage([prNode({ mergeable: 'CONFLICTING', ...over })], null) })
 const itemsSent = (sent: Notice[]): Item[] => sent.flatMap((n) => ('items' in n ? n.items : []))
+const hhmm = (ms: number): string => {
+  const d = new Date(ms)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
 
 test('start polls at once and every pollMinutes', async () => {
   const { kv, clock, run, w } = world({ search: () => one() })
@@ -968,12 +972,96 @@ test('start in a second session reports the holder\'s machine', async () => {
   await a.start()
   await flush()
   const b = make({ kv, clock, holder: 'h2', machine: 'laptop' })
-  const d = new Date(T0)
-  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  expect(await b.start()).toBe(`Another session is watching (desk, since ${hhmm}).`)
+  expect(await b.start()).toBe(`Another session is watching (desk, since ${hhmm(T0)}); if that session is gone, you can start here after ${hhmm(T0 + 5 * MIN)}.`)
   expect(b.isRunning()).toBe(false)
   expect(b.generation()).toBe(null)
   expect(lockOf(kv)).toMatchObject({ holder: 'h1', generation: 1 })
+})
+
+test('stop in a session that is not watching names the one that is', async () => {
+  const kv = memoryKv()
+  const clock = fakeClock(T0)
+  const a = make({ kv, clock, holder: 'h1', machine: `desk${String.fromCodePoint(0x202e)}` })
+  await a.start()
+  await flush()
+  const b = make({ kv, clock, holder: 'h2', machine: 'laptop' })
+  expect(await b.stop()).toBe(`Not watching here; another session is watching (desk, since ${hhmm(T0)}).`)
+  expect(lockOf(kv)).toMatchObject({ holder: 'h1', released: false })
+  await a.stop()
+  expect(await b.stop()).toBe('Not watching.')
+})
+
+test('a viewer\'s dismissal is applied by the watcher\'s next heartbeat', async () => {
+  const { kv, clock, w } = world({ search: () => one() })
+  await w.start()
+  await flush()
+  await addRequest(kv, { kind: 'dismiss', pr: KEY7, itemIds: [CONFLICT7], at: T0 + 10_000 })
+  await clock.advance(MIN)
+  await flush()
+  expect(stateOf(kv).dismissed[CONFLICT7]).toBe(T0 + MIN)
+  expect((await kv.keys()).filter((k) => k.startsWith(REQUEST_PREFIX))).toHaveLength(0)
+})
+
+test('a heartbeat with nothing to apply reads only the request keys', async () => {
+  const base = memoryKv()
+  const reads: string[] = []
+  let keys = 0
+  const kv: Kv = {
+    ...base,
+    async getVersioned(key) {
+      reads.push(key)
+      return base.getVersioned(key)
+    },
+    async keys() {
+      keys++
+      return base.keys()
+    },
+  }
+  const clock = fakeClock(T0)
+  const w = make({ kv, clock })
+  await w.start()
+  await flush()
+  reads.length = 0
+  keys = 0
+  await minutes(clock, 3)
+  expect(reads.filter((k) => k === STATE_KEY)).toEqual([])
+  expect(keys).toBe(3)
+})
+
+test('an expired gh login forgets the cached login', async () => {
+  let expired = false
+  const { clock, run, w } = world({
+    search: () => (expired ? { exitCode: 1, stderr: 'HTTP 401: Bad credentials. Try: gh auth login' } : { stdout: searchPage([], null) }),
+  })
+  await w.start()
+  await flush()
+  expired = true
+  await clock.advance(5 * MIN)
+  await flush()
+  expired = false
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(run.calls.filter((a) => a[2] === 'user')).toHaveLength(2)
+})
+
+test('a state from a newer pr-watch is never overwritten and nothing is polled', async () => {
+  const base = memoryKv()
+  const kv = counting(base)
+  const clock = fakeClock(T0)
+  const run = gh({ search: () => one() })
+  const newer = { version: 2, prs: { x: { anything: true } }, future: 'field' }
+  base.seed(STATE_KEY, newer)
+  const w = make({ kv, clock, run })
+  expect(await w.start()).toBe('Watching github.com; the first poll is running.')
+  await flush()
+  await addRequest(base, { kind: 'dismiss', pr: KEY7, itemIds: [CONFLICT7], at: T0 })
+  await w.applyRequestsSoon()
+  await clock.advance(5 * MIN)
+  await flush()
+  expect(kv.writes.filter((k) => k === STATE_KEY)).toEqual([])
+  expect(base.peek(STATE_KEY)).toEqual(newer)
+  expect(run.calls.filter((a) => a[1] !== '--version')).toEqual([])
+  expect(w.isRunning()).toBe(true)
 })
 
 test('start names a hostile holder machine as one safe line', async () => {

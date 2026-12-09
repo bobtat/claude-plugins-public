@@ -38,19 +38,32 @@ const previousGeneration = (raw: unknown): number =>
 const heldBy = (lock: Lock | null, me: Me): lock is Lock =>
   lock !== null && lock.holder === me.holder && lock.generation === me.generation && !lock.released
 
+// A later pr-watch wrote it; this one must neither read it as its own nor overwrite it.
+const isNewer = (value: unknown): boolean =>
+  isObject(value) && typeof value.version === 'number' && value.version > 1
+
 // Rejects when the store does.
-export async function readState(kv: Kv): Promise<{ state: WatchState; version: number }> {
+export async function readState(kv: Kv): Promise<{ state: WatchState; version: number; newer: boolean }> {
   const read = await kv.getVersioned(STATE_KEY)
-  return { state: asState(read.value), version: read.version }
+  return { state: asState(read.value), version: read.version, newer: isNewer(read.value) }
+}
+
+export async function peekStateOf(kv: Kv): Promise<{ state: WatchState; newer: boolean }> {
+  try {
+    const value = await kv.get(STATE_KEY)
+    return { state: asState(value), newer: isNewer(value) }
+  } catch {
+    return { state: emptyState(), newer: false }
+  }
 }
 
 export async function peekState(kv: Kv): Promise<WatchState> {
-  try {
-    return asState(await kv.get(STATE_KEY))
-  } catch {
-    return emptyState()
-  }
+  return (await peekStateOf(kv)).state
 }
+
+// A heartbeat far in the future (a clock set wrong) would otherwise never go stale.
+export const isStale = (lock: Lock | null, now: number): boolean =>
+  lock === null || lock.released || !(Math.abs(now - lock.heartbeat) <= STALE_MS)
 
 export async function writeState(
   kv: Kv, s: WatchState, ifVersion: number,
@@ -84,7 +97,7 @@ export async function takeLock(
     for (let attempt = 0; attempt < TAKE_ATTEMPTS; attempt++) {
       const read = await kv.getVersioned(LOCK_KEY)
       const current = asLock(read.value)
-      const available = current === null || current.released || now - current.heartbeat > STALE_MS || current.holder === me.holder
+      const available = isStale(current, now) || current?.holder === me.holder
       if (!available) return { ok: false, holder: current }
       const generation = previousGeneration(read.value) + 1
       const next: Lock = {
@@ -144,8 +157,11 @@ export async function addRequest(kv: Kv, r: Request): Promise<void> {
   await kv.set(`${REQUEST_PREFIX}${r.at}-${randomHex8()}`, r, 0)
 }
 
-function asRequest(value: unknown): Request | null {
-  if (!isObject(value) || value.kind !== 'dismiss' || typeof value.pr !== 'string' || typeof value.at !== 'number') return null
+// 'other' for a well-formed request of a kind a later pr-watch added: that version handles it.
+function asRequest(value: unknown): Request | 'other' | null {
+  if (!isObject(value) || typeof value.kind !== 'string') return null
+  if (value.kind !== 'dismiss') return 'other'
+  if (typeof value.pr !== 'string' || typeof value.at !== 'number') return null
   const ids = value.itemIds
   if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) return null
   return { kind: 'dismiss', pr: value.pr, itemIds: ids as string[], at: value.at }
@@ -158,6 +174,7 @@ export async function pendingRequests(kv: Kv, now: number): Promise<{ key: strin
   try {
     for (const key of (await kv.keys()).filter((k) => k.startsWith(REQUEST_PREFIX))) {
       const r = asRequest(await kv.get(key))
+      if (r === 'other') continue
       if (r === null || now - r.at > REQUEST_MAX_AGE_MS) await kv.del(key)
       else found.push({ key, r })
     }

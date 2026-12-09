@@ -1,15 +1,16 @@
 import type { Config } from './config'
 import type { Kv, Notify, Run } from './deps'
 import { authArgv, loginArgv, orgsArgv, parseSearch, searchArgv } from './github'
-import { addRequest, peekLock, peekState, STALE_MS } from './store'
+import { addRequest, isStale, peekLock, peekState, peekStateOf } from './store'
 import type { PrRecord, WatchState } from './types'
-import { safeLine, statusText } from './view'
+import { safeLine, statusText, visible } from './view'
 import type { Watcher } from './watcher'
 
 export interface CommandContext {
   watcher: Watcher; kv: Kv; run: Run; cfg: Config; notify: Notify
   isWatcher: () => boolean
   openPanel: () => void
+  refresh: () => Promise<void>
   now: () => Promise<number>
 }
 
@@ -34,9 +35,10 @@ export async function runCommand(args: string, ctx: CommandContext): Promise<str
 
 async function status(ctx: CommandContext): Promise<string> {
   ctx.openPanel()
-  const [state, lock, now] = await Promise.all([peekState(ctx.kv), peekLock(ctx.kv), ctx.now()])
+  const [{ state, newer }, lock, now] = await Promise.all([peekStateOf(ctx.kv), peekLock(ctx.kv), ctx.now()])
   const health = ctx.isWatcher() ? ctx.watcher.health() : null
-  return statusText(state, lock, health, now, ctx.cfg.pollMinutes) ?? 'Not watching anything yet.'
+  const text = statusText(visible(state, ctx.cfg.hosts), lock, health, now, ctx.cfg.pollMinutes, newer)
+  return text ?? 'Not watching anything yet.'
 }
 
 function matching(s: WatchState, ref: string): PrRecord[] | null {
@@ -52,7 +54,7 @@ function matching(s: WatchState, ref: string): PrRecord[] | null {
 
 async function dismiss(ref: string, ctx: CommandContext): Promise<string> {
   const shown = safeLine(ref, 60)
-  const s = await peekState(ctx.kv)
+  const s = visible(await peekState(ctx.kv), ctx.cfg.hosts)
   const found = matching(s, ref)
   if (found === null) return USAGE
   if (found.length === 0) return `No watched PR matches ${shown}.`
@@ -69,12 +71,16 @@ async function dismiss(ref: string, ctx: CommandContext): Promise<string> {
   } catch {
     return "Couldn't save the dismissal; the store refused it."
   }
-  if (ctx.isWatcher()) ctx.watcher.applyRequestsSoon()
-  const lock = await peekLock(ctx.kv)
-  if (lock === null || lock.released || now - lock.heartbeat > STALE_MS) {
+  if (ctx.watcher.isRunning()) {
+    // Not awaited: the apply may queue behind a poll that takes minutes.
+    void ctx.watcher.applyRequestsSoon().then(ctx.refresh, () => {})
+    return 'Dismissed; the list updates within a moment.'
+  }
+  if (isStale(await peekLock(ctx.kv), now)) {
     return 'No watcher is running; this applies when one starts (within 24 hours).'
   }
-  return 'Dismissed; the list updates within a moment.'
+  // The watcher applies requests on its heartbeat, once a minute.
+  return 'Dismissed; the list updates within about a minute.'
 }
 
 const hostsDiffer = (records: PrRecord[]): boolean => new Set(records.map((r) => r.host)).size > 1

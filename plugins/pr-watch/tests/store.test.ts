@@ -3,8 +3,8 @@ import { expect, test } from 'claude-code/testing'
 import type { Kv } from '../hooks/deps'
 import { emptyState } from '../hooks/items'
 import {
-  addRequest, beat, clearRequests, HEARTBEAT_MS, LOCK_KEY, ownsLock, peekLock, peekState, pendingRequests,
-  readLock, readState, releaseLock, STALE_MS, STATE_KEY, takeLock, writeState,
+  addRequest, beat, clearRequests, HEARTBEAT_MS, isStale, LOCK_KEY, ownsLock, peekLock, peekState, peekStateOf,
+  pendingRequests, readLock, readState, releaseLock, STALE_MS, STATE_KEY, takeLock, writeState,
 } from '../hooks/store'
 import type { Lock, Request } from '../hooks/types'
 import { DAY, memoryKv, MIN, T0 } from './support'
@@ -264,11 +264,49 @@ test('old, malformed and duplicate requests are dropped', async () => {
   const kept = await pendingRequests(kv, now)
   expect(kept.map((p) => p.key)).toEqual(['req:9-22222222', 'req:8-11111111'])
   expect(kv.peek('state')).toEqual(emptyState())
-  for (const gone of ['req:1-aaaaaaaa', 'req:2-bbbbbbbb', 'req:3-cccccccc', 'req:4-dddddddd', 'req:5-eeeeeeee', 'req:7-00000000', 'req:6-ffffffff']) {
+  for (const gone of ['req:1-aaaaaaaa', 'req:2-bbbbbbbb', 'req:4-dddddddd', 'req:5-eeeeeeee', 'req:7-00000000', 'req:6-ffffffff']) {
     expect(kv.peek(gone)).toBeUndefined()
   }
   expect(kv.peek('req:8-11111111')).toBeDefined()
   expect(kv.peek('req:9-22222222')).toBeDefined()
+})
+
+test('a request of a kind this version does not know is left for the version that wrote it', async () => {
+  const kv = memoryKv()
+  const now = T0 + 2 * DAY
+  kv.seed('req:3-cccccccc', { kind: 'other', pr: 'p', itemIds: [], at: now })
+  kv.seed('req:4-dddddddd', { kind: 'fix', at: now - 3 * DAY })
+  expect(await pendingRequests(kv, now)).toEqual([])
+  expect(kv.peek('req:3-cccccccc')).toEqual({ kind: 'other', pr: 'p', itemIds: [], at: now })
+  expect(kv.peek('req:4-dddddddd')).toBeDefined()
+})
+
+test('readState and peekStateOf say when the state is from a newer version', async () => {
+  const kv = memoryKv()
+  kv.seed(STATE_KEY, { ...emptyState(), version: 2, prs: { x: 1 } })
+  const read = await readState(kv)
+  expect(read.newer).toBe(true)
+  expect(read.state).toEqual(emptyState())
+  expect(await peekStateOf(kv)).toEqual({ state: emptyState(), newer: true })
+  for (const other of [emptyState(), { version: 0 }, { version: '2' }, 'x', null]) {
+    kv.seed(STATE_KEY, other)
+    expect((await readState(kv)).newer).toBe(false)
+    expect((await peekStateOf(kv)).newer).toBe(false)
+  }
+})
+
+test('a heartbeat far in the future is stale', async () => {
+  const kv = memoryKv()
+  kv.seed(LOCK_KEY, lock({ holder: 'tok-x', heartbeat: T0 + STALE_MS + 1 }))
+  expect(await takeLock(kv, A, T0)).toEqual({ ok: true, generation: 2 })
+  kv.seed(LOCK_KEY, lock({ holder: 'tok-x', generation: 5, heartbeat: T0 + STALE_MS }))
+  expect(await takeLock(kv, A, T0)).toMatchObject({ ok: false })
+  expect(isStale(lock({ heartbeat: T0 + STALE_MS + 1 }), T0)).toBe(true)
+  expect(isStale(lock({ heartbeat: T0 - STALE_MS - 1 }), T0)).toBe(true)
+  expect(isStale(lock({ heartbeat: T0 + STALE_MS }), T0)).toBe(false)
+  expect(isStale(lock({ heartbeat: T0 - STALE_MS }), T0)).toBe(false)
+  expect(isStale(lock({ released: true }), T0)).toBe(true)
+  expect(isStale(null, T0)).toBe(true)
 })
 
 test('pendingRequests returns what it gathered when the store throws', async () => {

@@ -1,7 +1,7 @@
 import type { Elements, RenderSurface } from 'claude-code'
 
 import type { Run } from './deps'
-import { STALE_MS } from './store'
+import { isStale } from './store'
 import type { Health, HostError, Item, ItemKind, Lock, PrKey, PrRecord, PrWatchView, WatchState } from './types'
 
 const MIN = 60_000
@@ -132,13 +132,28 @@ function hostError(host: string, e: HostError): string {
   }
 }
 
-export function statusText(s: WatchState, lock: Lock | null, health: Health | null, now: number, pollMinutes: number): string | undefined {
+// The state as the configured hosts see it. A host removed from the settings keeps
+// its records in the store, so adding it back shows them again; here they are hidden.
+export function visible(s: WatchState, hosts: string[]): WatchState {
+  const on = new Set(hosts.map((h) => h.toLowerCase()))
+  const prs = Object.fromEntries(Object.entries(s.prs).filter(([, r]) => on.has(r.host)))
+  const byHost = <T,>(m: Record<string, T>) => Object.fromEntries(Object.entries(m).filter(([h]) => on.has(h)))
+  return {
+    ...s, prs, items: s.items.filter((i) => prs[i.pr] !== undefined),
+    errors: byHost(s.errors), watchedOf: byHost(s.watchedOf),
+  }
+}
+
+export function statusText(
+  s: WatchState, lock: Lock | null, health: Health | null, now: number, pollMinutes: number, newer = false,
+): string | undefined {
+  if (newer) return 'PR watch: state is from a newer pr-watch'
   if (health?.saveFailedAt != null) return "PR watch: can't save state"
   if (health?.tookOver) return 'PR watch: another session took over'
   const watched = Object.keys(s.prs).length > 0 || s.items.length > 0
-  if (lock === null || lock.released || now - lock.heartbeat > STALE_MS) {
+  if (lock === null || isStale(lock, now)) {
     if (!watched) return undefined
-    const from = lock === null || lock.released ? s.lastPoll : lock.heartbeat
+    const from = lock === null || lock.released || lock.heartbeat > now ? s.lastPoll : lock.heartbeat
     return `PR watch: watcher stopped ${minutes(now - from)} min ago`
   }
   // A watcher that has just started or resumed has not had time to poll.
@@ -174,7 +189,7 @@ export interface PanelProps {
 
 export function Panel(el: Els, p: PanelProps) {
   const { Box, Text, Button, Link } = el
-  const g = groups(p.view.state)
+  const g = groups(visible(p.view.state, p.hosts))
   if (g.needs.length + g.waiting.length + g.quiet.length === 0) return <Text dimColor>Not watching anything yet.</Text>
   const titleColumns = Math.max(10, Math.min(TITLE_COLUMNS, p.columns - 2))
 

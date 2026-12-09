@@ -242,6 +242,9 @@ export function nextState(
     produced.push(...r.items)
   }
   const handled = new Set<PrKey>()
+  // An open PR's merged or closed entries are forgotten, so closing it again at the
+  // same head raises it again. Its record may be gone already (a dismissed close).
+  const openNow = new Set<PrKey>()
 
   for (const snap of prs) {
     if (snap.host !== host || handled.has(snap.key)) continue
@@ -251,6 +254,7 @@ export function nextState(
     if (snap.state !== 'OPEN') {
       if (rec) put(closePr(rec, snap.state, old, now))
     } else if (isWatched(cfg, snap)) {
+      openNow.add(snap.key)
       put(openPr(prev, snap, rec, old, me, cfg, now))
     }
   }
@@ -267,10 +271,10 @@ export function nextState(
       else put({ record, items: old })
     } else if (state === 'OPEN') {
       if (!isWatched(cfg, rec)) continue
-      const reopened = rec.closedAt !== null
+      openNow.add(key)
       put({
         record: { ...rec, state, closedAt: null, lookupFailedSince: null, lastLookupAt: now },
-        items: reopened ? old.filter((i) => i.kind !== 'merged' && i.kind !== 'closed') : old,
+        items: old.filter((i) => !CLOSE_KINDS.has(i.kind)),
       })
     } else {
       put(closePr(rec, state, old, now))
@@ -284,10 +288,18 @@ export function nextState(
     kept.push(...(oldItems.get(key) ?? []))
   }
 
-  const notified = { ...prev.notified }
+  // Ids are `${kind}:${key}:${anchor}`; kinds and keys hold no colon.
+  const closeOfReopened = (id: string): boolean => {
+    const first = id.indexOf(':')
+    const second = id.indexOf(':', first + 1)
+    return first > 0 && second > first && CLOSE_KINDS.has(id.slice(0, first)) && openNow.has(id.slice(first + 1, second))
+  }
+  const forget = (m: Record<string, number>) => Object.fromEntries(Object.entries(m).filter(([id]) => !closeOfReopened(id)))
+  const notified = forget(prev.notified)
+  const dismissed = forget(prev.dismissed)
   const raised: Item[] = []
   for (const i of produced.sort(compareItems)) {
-    if (i.id in prev.notified || i.id in prev.dismissed) continue
+    if (i.id in notified || i.id in dismissed) continue
     notified[i.id] = now
     raised.push(i)
   }
@@ -298,6 +310,7 @@ export function nextState(
       prs: records,
       items: [...kept, ...produced].sort(compareItems),
       notified,
+      dismissed,
     },
     raised,
   }

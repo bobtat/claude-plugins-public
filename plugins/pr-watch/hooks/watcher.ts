@@ -7,7 +7,8 @@ import {
 import type { SearchResult } from './github'
 import { applyDismiss, nextState, prune } from './items'
 import {
-  beat, clearRequests, HEARTBEAT_MS, ownsLock, pendingRequests, readLock, readState, releaseLock, takeLock, writeState,
+  beat, clearRequests, HEARTBEAT_MS, isStale, ownsLock, peekLock, pendingRequests, readLock, readState, releaseLock,
+  STALE_MS, takeLock, writeState,
 } from './store'
 import type { Health, HostError, HostErrorKind, Item, PrKey, PrRecord, PrSnapshot, PrState, WatchState } from './types'
 import { safeLine } from './view'
@@ -22,7 +23,7 @@ type Me = { holder: string; generation: number }
 // and start can neither block the new run's ticks nor clear its flag.
 type Mutex = { chain: Promise<void>; ticking: boolean }
 type Timer = { cancel(): void }
-type Begun = { ok: true } | { ok: false; holder: { machine: string; startedAt: number } | null }
+type Begun = { ok: true } | { ok: false; holder: { machine: string; startedAt: number; heartbeat: number } | null }
 
 const MAX_PAGES = 10
 const SEARCH_TIMEOUT_MS = 60_000
@@ -68,6 +69,7 @@ export class Watcher {
   // Replaced on every start, so a tick left over from an earlier run never blocks the new one.
   private mutex: Mutex = newMutex()
   private beating: Promise<void> | null = null
+  private applying: Promise<void> | null = null
   private beginning: Promise<Begun> | null = null
   private lastTickStartedAt = 0
   private state: Health = healthy()
@@ -102,7 +104,9 @@ export class Watcher {
     const taken = await this.begin()
     if (taken.ok) return `Watching ${hosts}; the first poll is running.`
     if (taken.holder === null) return 'Couldn\'t take the watch lock; try again.'
-    return `Another session is watching (${safeLine(taken.holder.machine, 64)}, since ${hhmm(taken.holder.startedAt)}).`
+    const { machine, startedAt, heartbeat } = taken.holder
+    return `Another session is watching (${safeLine(machine, 64)}, since ${hhmm(startedAt)}); `
+      + `if that session is gone, you can start here after ${hhmm(heartbeat + STALE_MS)}.`
   }
 
   async resume(): Promise<boolean> {
@@ -117,24 +121,39 @@ export class Watcher {
     const was = this.running
     this.halt()
     if (gen !== null) await releaseLock(this.deps.kv, { holder: this.deps.holder, generation: gen })
-    return was ? 'Stopped watching.' : 'Not watching.'
+    if (was) return 'Stopped watching.'
+    const lock = await peekLock(this.deps.kv)
+    let now: number
+    try {
+      now = await this.deps.clock.now()
+    } catch {
+      return 'Not watching.'
+    }
+    if (lock === null || isStale(lock, now) || lock.holder === this.deps.holder) return 'Not watching.'
+    return `Not watching here; another session is watching (${safeLine(lock.machine, 64)}, since ${hhmm(lock.startedAt)}).`
   }
 
-  applyRequestsSoon(): void {
-    if (!this.running) return
-    void this.exclusive(this.mutex, async () => {
+  // Resolves once the requests waiting now are applied or found unappliable. Calls
+  // made while one is still queued share it, so a burst of heartbeats queues one job.
+  applyRequestsSoon(): Promise<void> {
+    if (!this.running) return Promise.resolve()
+    if (this.applying) return this.applying
+    const applying = this.exclusive(this.mutex, async () => {
+      if (this.applying === applying) this.applying = null
       if (!this.running || this.gen === null) return
       const me = this.me(this.gen)
       const now = await this.deps.clock.now()
-      let read: { state: WatchState; version: number }
+      // Asked first: on most heartbeats there is nothing, and the state is not read.
+      const requests = await pendingRequests(this.deps.kv, now)
+      if (requests.length === 0) return
+      let read: { state: WatchState; version: number; newer: boolean }
       try {
         read = await readState(this.deps.kv)
       } catch {
         this.state.saveFailedAt = now
         return
       }
-      const requests = await pendingRequests(this.deps.kv, now)
-      if (requests.length === 0) return
+      if (read.newer) return
       let s = read.state
       for (const { r } of requests) s = applyDismiss(s, r, now)
       if (!(await ownsLock(this.deps.kv, me))) return
@@ -146,6 +165,8 @@ export class Watcher {
         this.state.saveFailedAt = now
       }
     })
+    this.applying = applying
+    return applying
   }
 
   private me(generation: number): Me {
@@ -181,6 +202,7 @@ export class Watcher {
     this.running = true
     this.mutex = newMutex()
     this.beating = null
+    this.applying = null
     this.ghMissing = null
     // Items owed by an earlier run may since have been sent by another watcher.
     this.owed.clear()
@@ -198,8 +220,10 @@ export class Watcher {
     return { ok: true }
   }
 
+  // Requests from other sessions wait for this, so a dismissal there shows within a minute.
   private onBeat(): void {
     void this.heartbeat()
+    void this.applyRequestsSoon()
   }
 
   private async ghFound(): Promise<boolean> {
@@ -299,13 +323,15 @@ export class Watcher {
 
   private async tick(me: Me, now: number): Promise<void> {
     const { kv } = this.deps
-    let read: { state: WatchState; version: number }
+    let read: { state: WatchState; version: number; newer: boolean }
     try {
       read = await readState(kv)
     } catch {
       this.state.saveFailedAt = now
       return
     }
+    // Written by a later pr-watch: polling would only lead to overwriting it. The status line says so.
+    if (read.newer) return
     const requests = await pendingRequests(kv, now)
     let s = read.state
     for (const { r } of requests) s = applyDismiss(s, r, now)
@@ -391,6 +417,8 @@ export class Watcher {
     s: WatchState, host: string, kind: HostErrorKind, detail: string, now: number, prev = s.backoff[host],
   ): WatchState {
     const next = withError(s, host, kind, detail, now)
+    // After `gh auth login` the account may be another one.
+    if (kind === 'auth') this.logins.delete(host)
     if (kind !== 'rate-limit') return next
     const pollMs = this.cfg.pollMinutes * 60_000
     const intervalMs = Math.min(MAX_BACKOFF_MS, 2 * (prev?.intervalMs ?? pollMs))
