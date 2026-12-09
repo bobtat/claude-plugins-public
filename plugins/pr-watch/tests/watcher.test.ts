@@ -1002,6 +1002,34 @@ test('a viewer\'s dismissal is applied by the watcher\'s next heartbeat', async 
   expect((await kv.keys()).filter((k) => k.startsWith(REQUEST_PREFIX))).toHaveLength(0)
 })
 
+test('applies asked for while one is queued share it', async () => {
+  const { kv, w } = world({ search: () => one() })
+  await w.start()
+  await flush()
+  await addRequest(kv, { kind: 'dismiss', pr: KEY7, itemIds: [CONFLICT7], at: T0 })
+  const a = w.applyRequestsSoon()
+  const b = w.applyRequestsSoon()
+  expect(a).toBe(b)
+  await a
+  expect(stateOf(kv).dismissed[CONFLICT7]).toBe(T0)
+  const c = w.applyRequestsSoon()
+  expect(c).not.toBe(a)
+  await c
+})
+
+test('a lookup time in the future does not hold a lookup back', async () => {
+  const v = vanishing(1, () => prStateOut('OPEN'))
+  await v.w.start()
+  await flush()
+  v.vanish()
+  const s = stateOf(v.kv)
+  const key = 'github.com/acme/api#1'
+  v.kv.seed(STATE_KEY, { ...s, prs: { ...s.prs, [key]: { ...s.prs[key]!, lastLookupAt: T0 + 30 * 24 * 60 * MIN } } })
+  await v.nextPoll(5 * MIN)
+  expect(v.looked[0]).toEqual([1])
+  expect(stateOf(v.kv).prs[key]?.lastLookupAt).toBe(T0 + 5 * MIN)
+})
+
 test('a heartbeat with nothing to apply reads only the request keys', async () => {
   const base = memoryKv()
   const reads: string[] = []

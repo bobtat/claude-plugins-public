@@ -21,7 +21,7 @@
     "hosts": {
       "type": "string",
       "title": "GitHub hosts",
-      "description": "Hosts to watch, separated by commas or spaces. gh must be signed in to each (gh auth login --hostname).",
+      "description": "Host names to watch, separated by commas or spaces; letters, digits, dots and dashes only. gh must be signed in to each (gh auth login --hostname).",
       "default": "github.com"
     },
     "include": {
