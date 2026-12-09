@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import {Refusal, hasStamp, listable} from './run.mjs';
+import {Refusal, hasStamp, listable, sleep} from './run.mjs';
 import {sectionBody, takenText, isNoAlternative, buildPacket} from './packet.mjs';
 
 /** @typedef {import('./run.mjs').Run} Run */
@@ -104,24 +104,64 @@ export function spawnedStep(run, role) {
   return null;
 }
 
+// An unreadable key this old was left by a writer that stopped; a newer one may still be on its way.
+const DEAD_KEY_MS = 2000;
+
 /** Writes packet.md and key.json from the original and every alternative that offers an approach. */
-export function writePacket(run, order) {
+export function writePacket(run, order, again = true) {
   const {usable} = position(run);
+  const build = wanted => buildPacket({brief: read(run, 'brief.md'), original: read(run, 'original.md'), alternatives: usable, order: wanted});
+  // Put in place whole, so that neither the judge nor a second next ever finds half a packet.
+  const place = packet => {
+    const temp = inRun(run, `packet.md.${process.pid}.tmp`);
+    fs.writeFileSync(temp, packet);
+    try {
+      fs.renameSync(temp, inRun(run, 'packet.md'));
+    } catch (e) {
+      fs.rmSync(temp, {force: true});
+      // Windows refuses to replace a file another command has open; that command's packet is for the same key.
+      if (!exists(run, 'packet.md')) throw e;
+    }
+  };
   let built;
   try {
-    built = buildPacket({brief: read(run, 'brief.md'), original: read(run, 'original.md'), alternatives: usable, order});
+    built = build(order);
   } catch (e) {
     throw new Refusal(e.message);
   }
-  // Only the caller that creates the key writes the packet. Two callers at once would otherwise
-  // each draw an order, and could leave one's key beside the other's packet.
+  const keyFile = inRun(run, 'key.json');
+  // Only the caller that creates the key draws an order. Two callers at once would otherwise
+  // each draw one, and could leave one's key beside the other's packet.
   try {
-    fs.writeFileSync(inRun(run, 'key.json'), JSON.stringify(built.key, null, 2), {flag: 'wx'});
+    fs.writeFileSync(keyFile, JSON.stringify(built.key, null, 2), {flag: 'wx'});
+    return place(built.packet);
   } catch (e) {
-    if (e.code === 'EEXIST') return;
-    throw e;
+    if (e.code !== 'EEXIST') throw e;
   }
-  fs.writeFileSync(inRun(run, 'packet.md'), built.packet);
+  if (exists(run, 'packet.md')) return;
+
+  // The key is there and the packet is not: its writer is between the two, or stopped there. Either way the
+  // packet for that key is the one to write, since a judge given none ends the check as failed.
+  const stored = () => { try { return JSON.parse(fs.readFileSync(keyFile, 'utf8')); } catch { return null; } };
+  let key = stored();
+  for (let tries = 0; key === null && tries < 10; tries++) { sleep(20); key = stored(); }
+  if (key === null) {
+    let age = 0;
+    try { age = Date.now() - fs.statSync(keyFile).mtimeMs; } catch { /* gone: the writer that removes it is rebuilding */ }
+    if (!again || age < DEAD_KEY_MS) throw new Refusal('the packet is being built; run next again');
+    fs.rmSync(keyFile, {force: true});
+    return writePacket(run, order, false);
+  }
+  const unfit = new Refusal('key.json does not fit the alternatives; run record --failed');
+  if (typeof key !== 'object' || Array.isArray(key)) throw unfit;
+  let rebuilt;
+  try {
+    rebuilt = build(Object.values(key));
+  } catch {
+    throw unfit;
+  }
+  if (JSON.stringify(rebuilt.key) !== JSON.stringify(key)) throw unfit;
+  place(rebuilt.packet);
 }
 
 /**
