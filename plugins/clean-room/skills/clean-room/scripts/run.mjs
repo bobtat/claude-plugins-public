@@ -238,12 +238,15 @@ export function findExcludedFolders(repo) {
 }
 
 const MAX_LISTED_FILES = 60;
+// Where most folders have one that is out of bounds beside them, each is named on its own, and a repository of
+// many packages would fill every agent's task file with them.
+const MAX_LISTED_FOLDERS = 200;
 
 /**
  * The folders an agent is told it may list and search, and the files beside them. A folder is named only when the
  * guard's own check at call time would pass it: nothing out of bounds anywhere under it, node_modules included, and
  * no more folders than excludedBelow will walk. Where that fails, the folders inside it are tried instead.
- * @returns {{folders: string[], files: string[], more: number}} more counts the files left out of the list
+ * @returns {{folders: string[], moreFolders: number, files: string[], more: number}} the two counts are of what the lists leave out
  */
 export function listable(run, limits = BELOW_LIMITS) {
   // Every path here is already canonical, so they are compared as text: asking the file system
@@ -310,7 +313,13 @@ export function listable(run, limits = BELOW_LIMITS) {
   };
   list(look(canon(run.repo)));
   files.sort();
-  return {folders: folders.sort(), files: files.slice(0, MAX_LISTED_FILES), more: Math.max(0, files.length - MAX_LISTED_FILES)};
+  // The shallowest are kept: a folder near the root tells an agent more about where the code is.
+  const depth = f => f.split('/').length;
+  folders.sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1));
+  return {
+    folders: folders.slice(0, MAX_LISTED_FOLDERS).sort(), moreFolders: Math.max(0, folders.length - MAX_LISTED_FOLDERS),
+    files: files.slice(0, MAX_LISTED_FILES), more: Math.max(0, files.length - MAX_LISTED_FILES),
+  };
 }
 
 const lockFile = (root, repo) =>

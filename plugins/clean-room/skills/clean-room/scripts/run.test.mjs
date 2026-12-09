@@ -247,7 +247,7 @@ test('the folders an agent may list are those that hold nothing excluded, with t
   }
   const run = initRun({target: spec, cwd: repo, root});
   const at = rel => canon(path.join(repo, rel));
-  assert.deepEqual(listable(run), {folders: [at('design'), at('docs/guides')], files: [at('README.md'), at('docs/guide.md'), at('src/a.js')], more: 0});
+  assert.deepEqual(listable(run), {folders: [at('design'), at('docs/guides')], moreFolders: 0, files: [at('README.md'), at('docs/guide.md'), at('src/a.js')], more: 0});
   // A single excluded file opens its folder up file by file, and is itself left out.
   fs.writeFileSync(path.join(repo, 'design/notes/other.md'), 'o');
   const one = listable({...run, excluded: [...run.excluded, canon(elsewhere)]});
@@ -260,7 +260,7 @@ test('the list of files beside the folders is capped, and a missing repository g
   const run = initRun({target: spec, cwd: repo, root});
   const l = listable(run);
   assert.equal(l.files.length, 60); assert.equal(l.more, 10);
-  assert.deepEqual(listable({...run, repo: path.join(repo, 'gone')}), {folders: [], files: [], more: 0});
+  assert.deepEqual(listable({...run, repo: path.join(repo, 'gone')}), {folders: [], moreFolders: 0, files: [], more: 0});
 });
 test('a name that could pass for a line of its own never reaches the list', {skip: process.platform === 'win32'}, () => {
   const {repo, spec, root} = fresh();
