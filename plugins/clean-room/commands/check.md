@@ -1,7 +1,7 @@
 ---
 description: Check a superpowers design doc or plan against alternatives designed blind from its requirements
 argument-hint: [path to spec or plan] [--alternatives N]
-allowed-tools: Agent, Bash, Read, Skill
+allowed-tools: Agent, Bash(node:*), Read, Skill
 ---
 
 ## Task

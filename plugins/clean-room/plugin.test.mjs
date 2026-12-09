@@ -38,9 +38,11 @@ test('every prompt names the task file lines the script writes for it', () => {
   for (const label of ['Packet:', 'Write your result to:', 'Repository root:', 'Do not read or search these paths:']) assert.ok(agents[2][1].includes(label), `judge: ${label}`);
 });
 
-test('the command loads the skill, passes its arguments, and has no editing tool', () => {
+test('the command loads the skill, passes its arguments, and pre-approves no shell command but node', () => {
   const c = read('commands/check.md');
-  assert.match(c, /clean-room:clean-room/); assert.match(c, /\$ARGUMENTS/); assert.match(c, /^allowed-tools: Agent, Bash, Read, Skill$/m);
+  assert.match(c, /clean-room:clean-room/); assert.match(c, /\$ARGUMENTS/); assert.match(c, /^allowed-tools: Agent, Bash\(node:\*\), Read, Skill$/m);
+  // The list grants and takes nothing away, so a bare Bash would run any shell command without a prompt for that turn.
+  assert.doesNotMatch(c, /^allowed-tools:.*\b(Bash(?!\()|Edit|Write)\b/m);
 });
 test('the skill names every script command, every outcome, and no agent type to choose from', () => {
   const s = read('skills/clean-room/SKILL.md');
