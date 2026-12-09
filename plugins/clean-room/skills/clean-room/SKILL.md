@@ -103,7 +103,7 @@ Run `extract` with those `--brief` and `--reference` arguments and no `--origina
 
 If `next` refuses because a file `is not written yet`, the agent you spawned either is still running or returned without writing. If it has not returned, wait for it and run `next` again. Never run `record <run> --failed` for an agent that has not returned: that would close the check as failed under an agent that is still working. If it has returned and `next` says its agent `has not read its task`, the Agent call ended before the agent started, because it was declined, interrupted or failed: spawn that agent once more, with the type and the prompt `next` repeats. The guard refuses a second spawn for half a minute after the first and says how long is left; wait that long and spawn again. If it has returned and `next` does not say that, run `record <run> --failed` and go to Step 6: Report.
 
-If `next` refuses with any other message ending `run record --failed`, run `record <run> --failed` and go to Step 6: Report. If the guard refuses a spawn, run `next` again and spawn exactly what it prints; if it is refused again, tell the person the guard's reason and stop.
+If `next` refuses with any other message ending `run record --failed`, run `record <run> --failed` and go to Step 6: Report. If the guard refuses a spawn, run `next` again and spawn exactly what it prints; if it is refused again, tell the person the guard's reason and stop. If `next` refuses because the guard `has seen none` of a spawn, the hook is not seeing the Agent tool: run `close <run>`, tell the person what `next` said, and stop.
 
 ## Step 4: Record
 
