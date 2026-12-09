@@ -1,0 +1,222 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+import { LOCK_KEY, STATE_KEY } from '../hooks/store'
+import type { Lock } from '../hooks/types'
+import { command, desk, item, lock, memoryKv, MIN, record, startSession, storeOver, T0, watchState } from './support'
+
+const K7 = 'github.com/acme/api#7'
+const K8 = 'github.com/acme/api#8'
+const VIEW_MS = 15_000
+
+const lockOf = (kv: ReturnType<typeof memoryKv>) => kv.peek(LOCK_KEY) as Lock
+
+test('register: session.start registers /pr-watch and the view timer sets the status line', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  // The kit's own store, so the plugin's $.store adapter meets the engine's answers.
+  mock.store(on, {
+    [STATE_KEY]: watchState([record(), record({ number: 8 })], [item(K7)]),
+    [LOCK_KEY]: lock({ heartbeat: T0 - MIN }),
+  })
+  const d = desk(on)
+  await startSession($)
+
+  expect(d.commands).toEqual(['pr-watch'])
+  expect(d.lastStatus()).toBe('PR watch: 1 need you · 1 waiting')
+  expect(await command($, 'status')).toBe('PR watch: 1 need you · 1 waiting')
+  expect(d.opened).toEqual(['pr-watch'])
+})
+
+test('register: the view timer follows the store', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  kv.seed(STATE_KEY, watchState([record()], []))
+  kv.seed(LOCK_KEY, lock({ heartbeat: T0 }))
+  storeOver(on, kv)
+  const d = desk(on)
+  await startSession($)
+  expect(d.lastStatus()).toBe('PR watch: 0 need you · 1 waiting')
+
+  kv.seed(STATE_KEY, watchState([record()], [item(K7)], { lastPoll: T0 + 10_000 }))
+  kv.seed(LOCK_KEY, lock({ heartbeat: T0 + 10_000 }))
+  await clock.advance(VIEW_MS)
+  expect(d.lastStatus()).toBe('PR watch: 1 need you · 0 waiting')
+})
+
+test('register: a viewer shows a stalled watcher', { options: { pollMinutes: 5 } }, async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  kv.seed(STATE_KEY, watchState([record()], [item(K7)], { lastPoll: T0 - 15 * MIN }))
+  kv.seed(LOCK_KEY, lock({ heartbeat: T0 - MIN, startedAt: T0 - 60 * MIN }))
+  storeOver(on, kv)
+  const d = desk(on)
+  await startSession($)
+  expect(d.lastStatus()).toBe('PR watch: watcher stalled, last poll 15 min ago')
+})
+
+test('register: openPanel does not open on load, only when the count grows', { options: { openPanel: 'all' } }, async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  kv.seed(STATE_KEY, watchState([record(), record({ number: 8 })], [item(K7)]))
+  kv.seed(LOCK_KEY, lock({ heartbeat: T0 }))
+  storeOver(on, kv)
+  const d = desk(on)
+  await startSession($)
+  await clock.advance(VIEW_MS)
+  expect(d.opened).toEqual([])
+
+  kv.seed(STATE_KEY, watchState([record(), record({ number: 8 })], [item(K7), item(K8)]))
+  await clock.advance(VIEW_MS)
+  expect(d.opened).toEqual(['pr-watch'])
+  await clock.advance(VIEW_MS)
+  expect(d.opened).toEqual(['pr-watch'])
+
+  kv.seed(STATE_KEY, watchState([record(), record({ number: 8 })], [item(K8)]))
+  await clock.advance(VIEW_MS)
+  kv.seed(STATE_KEY, watchState([record(), record({ number: 8 })], [item(K7), item(K8)]))
+  await clock.advance(VIEW_MS)
+  expect(d.opened).toEqual(['pr-watch', 'pr-watch'])
+})
+
+test('register: openPanel watcher does not open in a viewer session', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  kv.seed(STATE_KEY, watchState([record(), record({ number: 8 })], []))
+  kv.seed(LOCK_KEY, lock({ heartbeat: T0 }))
+  storeOver(on, kv)
+  const d = desk(on)
+  await startSession($)
+  kv.seed(STATE_KEY, watchState([record(), record({ number: 8 })], [item(K7), item(K8)]))
+  await clock.advance(VIEW_MS)
+  expect(d.opened).toEqual([])
+})
+
+test('register: openPanel watcher opens in the watcher session when the count grows', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  storeOver(on, kv)
+  const d = desk(on)
+  await startSession($)
+  await command($, 'start')
+  await clock.advance(VIEW_MS)
+  expect(d.opened).toEqual([])
+
+  // The watcher's next poll is minutes away, so this stands until the view reads it.
+  kv.seed(STATE_KEY, watchState([record()], [item(K7)], { lastPoll: T0 }))
+  await clock.advance(VIEW_MS)
+  expect(d.opened).toEqual(['pr-watch'])
+})
+
+test('register: a health fact from the watcher survives the view timer', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  storeOver(on, kv)
+  const d = desk(on)
+  await startSession($)
+  // The lock may be taken; every state write is refused.
+  const set = kv.set.bind(kv)
+  kv.set = async (key, value, ifVersion) => {
+    if (key === STATE_KEY) throw new Error('store: full')
+    return set(key, value, ifVersion)
+  }
+  expect(await command($, 'start')).toBe('Watching github.com; the first poll is running.')
+  await clock.advance(VIEW_MS)
+  expect(d.lastStatus()).toBe("PR watch: can't save state")
+  await clock.advance(VIEW_MS)
+  expect(d.lastStatus()).toBe("PR watch: can't save state")
+})
+
+test('register: session.end for clear keeps the lock; for exit releases it', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  storeOver(on, kv)
+  desk(on)
+  await startSession($)
+  await command($, 'start')
+  expect(lockOf(kv).released).toBe(false)
+
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
+  expect(lockOf(kv).released).toBe(false)
+  await $.session.end({ reason: 'resume', sessionId: 's2', resume: { id: 's2' } })
+  expect(lockOf(kv).released).toBe(false)
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: 's3', resume: { id: 's3' } })
+  expect(lockOf(kv).released).toBe(true)
+})
+
+test('register: a reload resumes the lock with the same holder', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const holder = '0123456789abcdef'
+  // What the previous load kept in $.state: the holder, under its shape tag.
+  on('state.get', async (_$, e, next) => {
+    if (e.key === 'holder') return { value: { value: { shape: 'holder-1', value: holder }, version: 1 } }
+    return next(e)
+  })
+  const kv = memoryKv()
+  kv.seed(LOCK_KEY, lock({ holder, generation: 3, sessionId: 's-old', heartbeat: T0 - 2 * MIN }))
+  storeOver(on, kv)
+  desk(on, { sessionId: 's-new' })
+  await startSession($)
+  await clock.settle()
+
+  expect(lockOf(kv)).toMatchObject({ holder, generation: 4, sessionId: 's-new', machine: 'box-1', released: false })
+})
+
+test('register: a lock another holder keeps is not resumed', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  kv.seed(LOCK_KEY, lock({ heartbeat: T0 - 2 * MIN }))
+  storeOver(on, kv)
+  desk(on)
+  await startSession($)
+  expect(lockOf(kv)).toMatchObject({ holder: 'other-holder', generation: 1 })
+})
+
+test('register: a new holder is 16 hex characters and the machine falls back to hostname', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  const writes: { key: string; value: unknown; lasts?: string }[] = []
+  on('state.set', async (_$, e, next) => {
+    writes.push({ key: e.key, value: e.value, lasts: e.lasts })
+    return next(e)
+  })
+  storeOver(on, kv)
+  desk(on, { env: {}, run: (argv) => (argv[0] === 'hostname' ? { stdout: 'build-07.local\r\nextra\n' } : undefined) })
+  await startSession($)
+  await command($, 'start')
+  expect(lockOf(kv).holder).toMatch(/^[0-9a-f]{16}$/)
+  expect(lockOf(kv).machine).toBe('build-07.local')
+  // Kept in $.state for a reload of the module, and not with the transcript.
+  expect(writes.filter((w) => w.key === 'holder')).toEqual([
+    { key: 'holder', value: { shape: 'holder-1', value: lockOf(kv).holder }, lasts: undefined },
+  ])
+})
+
+test('register: on WSL the toast script path is resolved once with wslpath', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  storeOver(on, memoryKv())
+  const d = desk(on, {
+    platform: 'wsl',
+    run: (argv) => {
+      if (argv[0] === 'wslpath') return { stdout: 'C:\\plugins\\pr-watch\\scripts\\toast.ps1\n' }
+      if (argv[0] === 'powershell.exe') return { exitCode: 0 }
+      return undefined
+    },
+  })
+  await startSession($)
+  const reply = await command($, 'setup')
+  expect(reply).toContain('Test notification: sent.')
+  const wslpath = d.runs.filter((a) => a[0] === 'wslpath')
+  expect(wslpath).toHaveLength(1)
+  expect(wslpath[0]!.slice(0, 2)).toEqual(['wslpath', '-w'])
+  expect(wslpath[0]![2]!.endsWith('/scripts/toast.ps1')).toBe(true)
+  expect(d.runs.find((a) => a[0] === 'powershell.exe')).toContain('C:\\plugins\\pr-watch\\scripts\\toast.ps1')
+})
+
+test('register: on WSL without wslpath notifications fall back to Claude Code', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  storeOver(on, memoryKv())
+  const d = desk(on, { platform: 'wsl', run: (argv) => (argv[0] === 'wslpath' ? 'reject' : undefined) })
+  await startSession($)
+  await command($, 'setup')
+  expect(d.runs.some((a) => a[0] === 'powershell.exe')).toBe(false)
+  expect(d.notified).toEqual([{ text: 'Test notification', title: 'PR watch' }])
+})

@@ -1,0 +1,177 @@
+import { expect, test } from 'claude-code/testing'
+
+import { runCommand } from '../hooks/commands'
+import type { CommandContext } from '../hooks/commands'
+import { parseConfig } from '../hooks/config'
+import type { Notify, NotifyResult } from '../hooks/deps'
+import { LOCK_KEY, REQUEST_PREFIX, STATE_KEY } from '../hooks/store'
+import type { Request } from '../hooks/types'
+import { Watcher } from '../hooks/watcher'
+import { fakeClock, fakeRun, item, lock, memoryKv, MIN, record, recordingNotify, T0, watchState } from './support'
+import type { RunAnswer } from './support'
+
+const K7 = 'github.com/acme/api#7'
+const K8 = 'github.com/acme/api#8'
+const W7 = 'github.com/octo-org/web#7'
+
+function world(o: { answer?: (argv: string[]) => RunAnswer | 'reject'; notify?: Notify; isWatcher?: boolean; hosts?: string } = {}) {
+  const kv = memoryKv()
+  const run = fakeRun(o.answer ?? (() => ({ exitCode: 1 })))
+  const cfg = parseConfig({ hosts: o.hosts ?? 'github.com' })
+  const notify = o.notify ?? recordingNotify()
+  const clock = fakeClock(T0)
+  const watcher = new Watcher({ kv, run, clock, notify, sessionId: 's1', machine: 'box-1', holder: 'h1' }, cfg)
+  const applied: number[] = []
+  watcher.applyRequestsSoon = () => void applied.push(1)
+  let panels = 0
+  const ctx: CommandContext = {
+    watcher, kv, run, cfg, notify,
+    isWatcher: () => o.isWatcher ?? false,
+    openPanel: () => void panels++,
+    now: async () => T0,
+  }
+  kv.seed(STATE_KEY, watchState(
+    [record(), record({ number: 8 }), record({ owner: 'octo-org', repo: 'web', number: 7 })],
+    [item(K7, 'feedback'), item(K7, 'conflict', { anchor: 'aaa111' }), item(K8, 'checks-failed', { anchor: 'aaa111' }), item(W7)],
+    { dismissed: { [`feedback:${W7}:c1`]: T0 - MIN } },
+  ))
+  kv.seed(LOCK_KEY, lock({ heartbeat: T0 - MIN }))
+  return { kv, run, ctx, applied, panels: () => panels }
+}
+
+async function requests(kv: ReturnType<typeof memoryKv>): Promise<Request[]> {
+  const keys = (await kv.keys()).filter((k) => k.startsWith(REQUEST_PREFIX))
+  return keys.map((k) => kv.peek(k) as Request)
+}
+
+test('dismiss <ref>: an exact owner/repo#N sends that PR\'s current items', async () => {
+  const { kv, ctx, applied } = world()
+  expect(await runCommand('dismiss acme/api#7', ctx)).toBe('Dismissed; the list updates within a moment.')
+  expect(await requests(kv)).toEqual([{
+    kind: 'dismiss', pr: K7, itemIds: [`feedback:${K7}:c1`, `conflict:${K7}:aaa111`], at: T0,
+  }])
+  expect(applied).toEqual([])
+})
+
+test('dismiss <ref>: a unique #N or N is enough', async () => {
+  const { kv, ctx } = world()
+  expect(await runCommand('dismiss #8', ctx)).toBe('Dismissed; the list updates within a moment.')
+  expect(await runCommand('dismiss 8', ctx)).toBe('Dismissed; the list updates within a moment.')
+  expect((await requests(kv)).map((r) => r.pr)).toEqual([K8, K8])
+})
+
+test('dismiss <ref>: an ambiguous #N lists the candidates and sends nothing', async () => {
+  const { kv, ctx } = world()
+  const reply = await runCommand('dismiss #7', ctx)
+  expect(reply).toContain('acme/api#7')
+  expect(reply).toContain('octo-org/web#7')
+  expect(reply).toMatch(/^More than one watched PR is #7/)
+  expect(await requests(kv)).toEqual([])
+})
+
+test('dismiss <ref>: no match and nothing to dismiss say so', async () => {
+  const { kv, ctx } = world()
+  expect(await runCommand('dismiss #99', ctx)).toBe('No watched PR matches #99.')
+  expect(await runCommand('dismiss octo-org/web#7', ctx)).toBe('Nothing on octo-org/web#7 needs you.')
+  expect(await runCommand('dismiss', ctx)).toMatch(/^Usage: \/pr-watch/)
+  expect(await requests(kv)).toEqual([])
+})
+
+test('dismiss <ref>: from a viewer with no watcher it waits for one', async () => {
+  const { kv, ctx } = world()
+  for (const held of [null, lock({ released: true }), lock({ heartbeat: T0 - 6 * MIN })]) {
+    kv.seed(LOCK_KEY, held)
+    expect(await runCommand('dismiss acme/api#7', ctx))
+      .toBe('No watcher is running; this applies when one starts (within 24 hours).')
+  }
+  expect(await requests(kv)).toHaveLength(3)
+})
+
+test('dismiss <ref>: in the watcher session it is applied at once', async () => {
+  const { ctx, applied } = world({ isWatcher: true })
+  expect(await runCommand('dismiss acme/api#8', ctx)).toBe('Dismissed; the list updates within a moment.')
+  expect(applied).toEqual([1])
+})
+
+test('dismiss <ref>: a store that refuses the request says so', async () => {
+  const { kv, ctx, applied } = world({ isWatcher: true })
+  kv.refuseWrites(true)
+  expect(await runCommand('dismiss acme/api#7', ctx)).toBe("Couldn't save the dismissal; the store refused it.")
+  expect(applied).toEqual([])
+})
+
+test('dismiss <ref>: a hostile ref is echoed as one safe line', async () => {
+  const { ctx } = world()
+  const reply = await runCommand('dismiss \u202e#7\u0007x', ctx)
+  expect(reply).not.toMatch(/[\u0000-\u001f\u202e]/)
+})
+
+test('status opens the panel and answers the status line', async () => {
+  const { kv, ctx, panels } = world()
+  expect(await runCommand('status', ctx)).toBe('PR watch: 2 need you · 1 waiting')
+  expect(panels()).toBe(1)
+  kv.seed(STATE_KEY, watchState([]))
+  kv.seed(LOCK_KEY, null)
+  expect(await runCommand('status', ctx)).toBe('Not watching anything yet.')
+})
+
+test('start and stop go to the watcher; anything else is usage', async () => {
+  const { ctx } = world()
+  ctx.watcher.start = async () => 'started'
+  ctx.watcher.stop = async () => 'stopped'
+  expect(await runCommand('start', ctx)).toBe('started')
+  expect(await runCommand('  stop  ', ctx)).toBe('stopped')
+  expect(await runCommand('frobnicate', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | setup')
+  expect(await runCommand('', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | setup')
+})
+
+function gh(argv: string[]): RunAnswer | 'reject' {
+  const host = argv[argv.indexOf('--hostname') + 1]
+  if (argv[1] === 'auth' && host === 'github.com') {
+    return { stderr: 'github.com\n  ✓ Logged in to github.com account me (keyring)\n  - Active account: true\n' }
+  }
+  if (argv[1] === 'auth') return { exitCode: 1, stderr: 'You are not logged into any GitHub hosts.\n' }
+  if (argv[2] === 'user/orgs' && host === 'github.com') return { stdout: 'acme\nocto-org\n' }
+  if (argv[2] === 'user/orgs') return 'reject'
+  return { exitCode: 1, stderr: 'unexpected' }
+}
+
+test('setup reports logins, orgs and the repos of open PRs per host', async () => {
+  const { ctx, run } = world({ answer: gh, hosts: 'github.com ghe.example.test' })
+  const reply = await runCommand('setup', ctx)
+  expect(reply).toContain('github.com: logged in as me')
+  expect(reply).toContain('orgs: acme, octo-org')
+  expect(reply).toContain('include: acme/api octo-org/web')
+  expect(reply).toContain('ghe.example.test: not logged in')
+  expect(reply).toContain("orgs: couldn't list")
+  expect(reply).toContain('Test notification: sent.')
+  expect(run.calls.every((a) => a[0] === 'gh' && ['auth', 'api'].includes(a[1]!))).toBe(true)
+  expect(run.calls.some((a) => a.includes('graphql'))).toBe(false)
+})
+
+test('setup trusts gh\'s exit code when its wording is unfamiliar', async () => {
+  const { ctx } = world({ answer: (argv) => (argv[1] === 'auth' ? { stdout: 'all good\n' } : gh(argv)) })
+  expect(await runCommand('setup', ctx)).toContain('github.com: logged in\n')
+})
+
+test('setup reports a failing test notification', async () => {
+  const failing: Notify = async (): Promise<NotifyResult> => ({
+    ok: false,
+    failures: [
+      { channel: 'powershell.exe', exitCode: 1, stderrLine: 'toast: the notifier refused' },
+      { channel: 'Claude Code', exitCode: null, stderrLine: 'not sent' },
+    ],
+  })
+  const { ctx } = world({ answer: gh, notify: failing })
+  const reply = await runCommand('setup', ctx)
+  expect(reply).toContain('Test notification: not sent.')
+  expect(reply).toContain('powershell.exe: exit 1, toast: the notifier refused')
+  expect(reply).toContain('Claude Code: not sent')
+})
+
+test('setup sends a test even with notifications off', async () => {
+  const sent = recordingNotify()
+  const { ctx } = world({ answer: gh, notify: sent })
+  await runCommand('setup', ctx)
+  expect(sent.sent).toEqual([{ test: true }])
+})
