@@ -56,3 +56,29 @@ test('hostile text ends quickly', () => {
     expect(Date.now() - start).toBeLessThan(500)
   }
 })
+
+test('ordinary replies at work pass', () => {
+  const sha = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'
+  for (const text of [
+    `https://github.com/acme/api/pull/7/files#diff-${sha}R12`, `https://github.com/acme/api/pull/7/files#diff-${sha}L3-R120`,
+    'feature/PROJ-1234-Add-support-for-the-new-orders', 'GetOrder_Returns404_WhenOrderId123IsMissing',
+    'https://docs.example.test/Team-Planning-Notes-2026-d41d8cd98f00b204e9800998ecf8427e',
+    'Invalid token: Unexpected identifier', 'cancellationToken: cancellationToken', 'token = getToken()', 'the secret: rotating it monthly',
+    'sizes 256 512 1024', '+1024 -2048 lines', 'UTC+1 2026-12-10',
+    'GET /home/dashboard fails', 'failed in /home/runner/work/api/api', 'C:\\Users\\runneradmin\\x',
+    'call this@MainActivity.finish()', 'pkg@1.3.0-beta.rc',
+  ]) expect([text, scanText(text)]).toEqual([text, []])
+})
+
+test('an invisible character of any kind does not hide it', () => {
+  for (const code of [0xfe0f, 0xe0100, 0x180b, 0x17b5, 0x2065]) {
+    const c = String.fromCodePoint(code)
+    expect(scanText(`bob${c}@mail.example.test`)).toEqual([EMAIL])
+    expect(scanText(`/ho${c}me/bob`)).toEqual([HOME])
+    expect(scanText('gh' + `p_a1${c}B2` + 'a1B2'.repeat(9))).toContain(KEY)
+  }
+})
+
+test('a token with dashes in it is found', () => {
+  expect(scanText('gl' + 'pat-' + 'a1B2-'.repeat(4))).toContain(KEY)
+})
