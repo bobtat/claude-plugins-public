@@ -15,7 +15,7 @@ const LINE_BREAKS = /[\t\n\v\f\r\u2028\u2029]/g
 // C0 and C1 controls, soft hyphen, grapheme joiner, Arabic letter mark, Hangul fillers,
 // Mongolian vowel separator, zero-width and bidi marks, word joiner and invisible operators,
 // bidi isolates, deprecated format marks, BOM, annotation marks, tag characters.
-const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\u{E0000}-\u{E007F}]/gu
+export const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\u{E0000}-\u{E007F}]/gu
 
 // East Asian wide ranges, and the symbol and emoji blocks whole: a symbol
 // counted wide that draws narrow only costs a column, the reverse wraps the row.
