@@ -95,7 +95,7 @@
       "name": "pr-watch",
       "source": "./plugins/pr-watch",
       "description": "Watches the pull requests you author on GitHub or GitHub Enterprise through the gh CLI, and raises the ones that need you: new review feedback, requested changes, conflicts, failed checks, or a PR that is ready to merge",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "author": {
         "name": "bobtat"
       },
