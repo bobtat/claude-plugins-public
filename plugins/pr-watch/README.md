@@ -5,8 +5,8 @@ through the `gh` CLI, and raises the ones that need you: new review feedback, re
 changes, a conflict, failed checks, or a PR that is ready to merge. It shows them in a status
 line and a panel, and sends a desktop notification.
 
-This version watches and tells you. It never writes to GitHub: it does not comment, push or
-merge. Fixing the feedback comes in a later version.
+This version watches, tells you, and posts a reply when you type one. It writes nothing to
+GitHub by itself, and it does not push or merge. Fixing the feedback comes in a later version.
 
 Like cost-ledger, pr-watch is code: a TypeScript hooks module that Claude Code loads and runs
 inside the session, not skills or commands for Claude to read.
@@ -36,6 +36,9 @@ Then:
 | `/pr-watch stop` | Stops watching and releases the watch. In a session that is not watching, says which one is |
 | `/pr-watch status` | Opens the panel and prints the status line |
 | `/pr-watch dismiss <owner/repo#N or #N>` | Dismisses what is currently raised on one PR. In the watching session the list updates at once; from another session, within about a minute |
+| `/pr-watch reply <owner/repo#N or #N> post:<text>` | Posts your text to one watched PR, as you. It first asks where: the conversation, or one of the two newest review threads waiting on you. Nothing is posted until you choose. Works in any session, watching or not |
+| `/pr-watch replies` | Checks each reply GitHub did not confirm, and says whether it was posted; shows the text of one that was not |
+| `/pr-watch replies clear` | Removes the replies found not to have been posted |
 | `/pr-watch setup` | Checks `gh` for each host, lists your open-PR repositories and tests notifications |
 
 ## What it shows
@@ -58,6 +61,7 @@ alphabetical order, is shown:
 | `can't reach host` / `host timed out` | A network problem or a slow host |
 | `some orgs need SSO (host)` | An organisation's PRs are hidden until `gh` is authorised for its SSO |
 | `GitHub answered unexpectedly (host)` | The reply could not be read |
+| `1 reply unconfirmed` | GitHub did not confirm a reply you sent; `/pr-watch replies` checks it. Shown on its own when there is nothing else to show, and after the whole-line states below |
 | `notifications failing` | No notifier worked; `/pr-watch setup` shows why |
 
 Whole-line states:
@@ -78,6 +82,27 @@ owner GitHub asked to review it, a member of a small team asked to review it (se
 `teamExpansionLimit`), or listed in `trustedReviewers`. Anyone else's is raised as "untrusted
 comment", so a stranger's comment is never presented as feedback to act on. Seeing teams needs
 the `read:org` scope: `gh auth refresh --hostname github.com --scopes read:org`.
+
+### Replies
+
+```
+/pr-watch reply acme/api#7 post:Good catch, fixed in the last commit.
+```
+
+- **Only what you type is sent.** The reply is posted as written, with a hidden marker at the
+  end (`<!-- pr-watch:… -->`) that lets pr-watch recognise it. Nobody sees the marker unless
+  they edit the comment or read its source. A reply run by another plugin or a remote client
+  is refused.
+- **A check for secrets and personal details** runs first. A reply that seems to hold a key or
+  token, a long random string, an email address, a phone number or a home-folder path is
+  refused; post it on GitHub if you meant it. The check cannot catch everything, so read what
+  you post.
+- **A reply is sent once.** If GitHub does not confirm it (the network dropped, or Claude Code
+  was closed), pr-watch never sends it again by itself. Its text stays in pr-watch's store on
+  this machine until `/pr-watch replies` finds it on GitHub or you clear it. A reply found not
+  to have been posted can be sent again by typing it again.
+- **If you have an unsubmitted review** on the PR, a reply to a thread may be added to that
+  review; pr-watch says so, and you submit it on GitHub.
 
 ### What `[auto]` means
 
@@ -106,8 +131,10 @@ Set in `/config` under `pr-watch`.
 
 ## Limits
 
-- **Watches only.** This version tells you what needs you and never writes to GitHub. Fixing
-  comes later.
+- **Posts only what you type.** This version tells you what needs you, and the only thing it
+  writes to GitHub is a reply you typed. Fixing comes later.
+- **Replies:** 20,000 characters at most, to the newest threads only. At most 20 unconfirmed
+  replies are kept; with more, new ones are refused until you check or clear them.
 - **One watcher per machine.** Each machine keeps its own list. Windows and WSL on the same
   computer count as two machines, so run the watcher in only one of them.
 - **200 open PRs per host.** If you have more than 200 open PRs on one host, the newer ones

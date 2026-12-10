@@ -8,6 +8,8 @@ export const POST_PREFIX = 'post:'
 const READ_TIMEOUT_MS = 30_000
 const WRITE_TIMEOUT_MS = 60_000
 const MAX_KEPT = 20
+// Longer than a send and its check can take.
+const SENDING_MS = 120_000
 const THREADS_OFFERED = 2
 const LABEL_COLUMNS = 50
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/
@@ -200,6 +202,13 @@ export async function listPosts(kv: Kv): Promise<{ key: string; version: number;
   } catch {
     return []
   }
+}
+
+// A clock set back must not leave a reply looking on its way for hours.
+export const isSending = (p: Post, now: number): boolean => now >= p.at && now - p.at < SENDING_MS
+
+export async function countUnconfirmed(kv: Kv, now: number): Promise<number> {
+  return (await listPosts(kv)).filter(({ post }) => !isSending(post, now)).length
 }
 
 // Null when GitHub could not say.

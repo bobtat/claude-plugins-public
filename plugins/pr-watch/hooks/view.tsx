@@ -147,8 +147,18 @@ export function visible(s: WatchState, hosts: string[]): WatchState {
   }
 }
 
+const repliesNote = (n: number): string => `${n} ${n === 1 ? 'reply' : 'replies'} unconfirmed`
+
 export function statusText(
-  s: WatchState, lock: Lock | null, health: Health | null, now: number, pollMinutes: number, newer = false,
+  s: WatchState, lock: Lock | null, health: Health | null, now: number, pollMinutes: number, newer = false, unconfirmed = 0,
+): string | undefined {
+  const text = watchText(s, lock, health, now, pollMinutes, newer)
+  if (unconfirmed === 0) return text
+  return safeLine(`${text ?? 'PR watch:'}${text === undefined ? ' ' : ' · '}${repliesNote(unconfirmed)}`, STATUS_COLUMNS)
+}
+
+function watchText(
+  s: WatchState, lock: Lock | null, health: Health | null, now: number, pollMinutes: number, newer: boolean,
 ): string | undefined {
   if (newer) return 'PR watch: state is from a newer pr-watch'
   if (health?.saveFailedAt != null) return "PR watch: can't save state"
@@ -185,7 +195,7 @@ function age(ms: number): string {
   return `${Math.floor(m / (24 * 60))}d`
 }
 
-const AUTO_NOTE = '[auto]: a later version will handle this itself. Nothing is changed or posted yet.'
+const AUTO_NOTE = '[auto]: a later version will handle this itself. Nothing is done by itself yet.'
 
 function label(item: Item, rec: PrRecord, rebaseApproved: boolean): string {
   const v = verdict(item, rec, rebaseApproved)
@@ -203,7 +213,15 @@ export interface PanelProps {
 export function Panel(el: Els, p: PanelProps) {
   const { Box, Text, Button, Link } = el
   const g = groups(visible(p.view.state, p.hosts))
-  if (g.needs.length + g.waiting.length + g.quiet.length === 0) return <Text dimColor>Not watching anything yet.</Text>
+  const replies = p.view.unconfirmed > 0 && <Text>{`${repliesNote(p.view.unconfirmed)}: /pr-watch replies`}</Text>
+  if (g.needs.length + g.waiting.length + g.quiet.length === 0) {
+    return (
+      <Box flexDirection="column">
+        <Text dimColor>Not watching anything yet.</Text>
+        {replies}
+      </Box>
+    )
+  }
   const titleColumns = Math.max(10, Math.min(TITLE_COLUMNS, p.columns - 2))
 
   const row = (rec: PrRecord, what: string, since: number) => {
@@ -241,6 +259,7 @@ export function Panel(el: Els, p: PanelProps) {
       {section('Waiting on reviewers', waiting)}
       {section('Quiet', quiet)}
       {isAuto && <Text dimColor>{AUTO_NOTE}</Text>}
+      {replies}
     </Box>
   )
 }

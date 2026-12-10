@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+import { newPost, POST_PREFIX } from '../hooks/outbox'
 import { addRequest, LOCK_KEY, STATE_KEY } from '../hooks/store'
 import type { Lock } from '../hooks/types'
 import {
@@ -483,4 +484,16 @@ test('register: the place chosen in the dialog is where it goes', async ($, on) 
   await startSession($)
   expect(await command($, 'reply #7 post:x')).toBe('Posted to acme/api#7: https://github.com/acme/api/pull/7#issuecomment-1')
   expect(d.runs.filter((argv) => argv.includes('--input'))).toHaveLength(1)
+})
+
+test('register: a reply left by a killed session shows after a restart', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  kv.seed(`${POST_PREFIX}x`, newPost(record(), { subject: 'PR_7', isThread: false, label: '' }, 'x', T0 - 2 * MIN + 1))
+  storeOver(on, kv)
+  const d = desk(on)
+  await startSession($)
+  expect(d.lastStatus()).toBeUndefined()
+  await clock.advance(VIEW_MS)
+  expect(d.lastStatus()).toBe('PR watch: 1 reply unconfirmed')
 })

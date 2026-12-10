@@ -88,7 +88,7 @@ export interface Health { saveFailedAt: number | null; notifyFailing: boolean; t
 
 // What the view timer last read, for the panel. `health` is the watcher
 // session's own; null in every other session.
-export interface PrWatchView { state: WatchState; lock: Lock | null; health: Health | null }
+export interface PrWatchView { state: WatchState; lock: Lock | null; health: Health | null; unconfirmed: number }
 
 declare module 'claude-code' {
   interface PluginState {

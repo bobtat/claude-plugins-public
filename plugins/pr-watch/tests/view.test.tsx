@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { memoryKv, desk, item, lock, MIN, PANE, record, startSession, storeOver, T0, watchState } from './support'
+import { newPost, POST_PREFIX } from '../hooks/outbox'
 import { linkFor, openerArgv, safeLine, statusText, visible } from '../hooks/view'
 import type { Health, HostError, HostErrorKind, Item, ItemKind } from '../hooks/types'
 
@@ -405,7 +406,7 @@ test('a failing poll names its stage', () => {
     .toBe('PR watch: another session took over')
 })
 
-const NOTE = '[auto]: a later version will handle this itself. Nothing is changed or posted yet.'
+const NOTE = '[auto]: a later version will handle this itself. Nothing is done by itself yet.'
 async function panelTexts($: Parameters<typeof startSession>[0], on: Parameters<typeof storeOver>[0], items: Item[]): Promise<string[]> {
   mock.clock(on, { now: T0 })
   const kv = memoryKv()
@@ -452,3 +453,29 @@ test('a row with every kind of item stays one line', async ($, on) => {
   expect(row.length).toBeLessThanOrEqual(75)
   expect(row).toContain('…')
 })
+
+test('the status line counts unconfirmed replies', () => {
+  const at = (s: ReturnType<typeof watchState>, l: ReturnType<typeof lock> | null, n: number) => statusText(s, l, null, T0, 5, false, n)
+  expect(at(busy(), fresh, 1)).toBe('PR watch: 1 need you · 1 waiting · 1 reply unconfirmed')
+  expect(at(busy(), fresh, 2)).toBe('PR watch: 1 need you · 1 waiting · 2 replies unconfirmed')
+  expect(at(watchState([record()]), lock({ heartbeat: T0 - 12 * MIN }), 1)).toBe('PR watch: watcher stopped 12 min ago · 1 reply unconfirmed')
+  expect(at(watchState([]), null, 1)).toBe('PR watch: 1 reply unconfirmed')
+  expect(at(watchState([]), null, 0)).toBeUndefined()
+})
+
+for (const [name, prs] of [['beside the list', [record()]], ['with nothing watched', []]] as const) {
+  test(`the panel says how many replies are unconfirmed, ${name}`, async ($, on) => {
+    mock.clock(on, { now: T0 })
+    const kv = memoryKv()
+    kv.seed('state', watchState([...prs], []))
+    kv.seed('lock', fresh)
+    kv.seed(`${POST_PREFIX}x`, newPost(record(), { subject: 'PR_7', isThread: false, label: '' }, 'x', T0 - 2 * MIN))
+    storeOver(on, kv)
+    desk(on)
+    await startSession($)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const texts = (await ui.findAll({ type: 'Text' })).map((t) => t.text)
+    await ui.unmount()
+    expect(texts[texts.length - 1]).toBe('1 reply unconfirmed: /pr-watch replies')
+  })
+}

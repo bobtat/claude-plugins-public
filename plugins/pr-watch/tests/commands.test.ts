@@ -4,7 +4,7 @@ import { runCommand } from '../hooks/commands'
 import type { CommandContext } from '../hooks/commands'
 import { parseConfig } from '../hooks/config'
 import type { Notify, NotifyResult } from '../hooks/deps'
-import { POST_PREFIX } from '../hooks/outbox'
+import { listPosts, newPost, POST_PREFIX } from '../hooks/outbox'
 import { LOCK_KEY, REQUEST_PREFIX, STATE_KEY } from '../hooks/store'
 import type { Request } from '../hooks/types'
 import { Watcher } from '../hooks/watcher'
@@ -167,8 +167,8 @@ test('start and stop go to the watcher; anything else is usage', async () => {
   ctx.watcher.stop = async () => 'stopped'
   expect(await runCommand('start', ctx)).toBe('started')
   expect(await runCommand('  stop  ', ctx)).toBe('stopped')
-  expect(await runCommand('frobnicate', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | setup')
-  expect(await runCommand('', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | setup')
+  expect(await runCommand('frobnicate', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear] | setup')
+  expect(await runCommand('', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear] | setup')
 })
 
 function gh(argv: string[]): RunAnswer | 'reject' {
@@ -377,4 +377,121 @@ test('each outcome has its reply', async () => {
   const deaf = world({ answer: () => 'reject', ask: TOPIC })
   expect(await runCommand('reply #8 post:x', deaf.ctx)).toBe("Couldn't read acme/api#8 from GitHub; nothing was posted.")
   expect(deaf.asked).toEqual([])
+})
+
+const SENT = T0 - 2 * MIN
+const keptPost = (text: string, over: object = {}) => ({
+  ...newPost(record({ number: 8 }), { subject: 'PR_8', isThread: false, label: TOPIC }, text, SENT), ...over,
+})
+// GitHub's answer to the check: which of these texts it has.
+function checking(o: { has?: string[]; dead?: boolean; isTyped?: boolean; hosts?: string } = {}) {
+  const posts: ReturnType<typeof keptPost>[] = []
+  const w = world({ ...o, answer: () => o.dead ? 'reject' : { stdout: JSON.stringify({ data: { node: { comments: { nodes:
+    posts.filter((p) => o.has?.includes(p.text)).map((p) => ({ body: `x <!-- pr-watch:${p.marker} -->`, url: LINK, viewerDidAuthor: true })) } } } }) } })
+  const keep = (text: string, over: object = {}) => {
+    const p = keptPost(text, over)
+    posts.push(p)
+    w.kv.seed(POST_PREFIX + text, p)
+  }
+  const left = async () => (await listPosts(w.kv)).map(({ post }) => [post.text, post.isMissing])
+  return { ...w, keep, left }
+}
+
+test('replies: each outcome has its words', async () => {
+  const none = checking()
+  expect(await runCommand('replies', none.ctx)).toBe('No unconfirmed replies.')
+  const went = checking({ has: ['went'] })
+  went.keep('went')
+  expect(await runCommand('replies', went.ctx)).toBe(`acme/api#8: it was posted: ${LINK}`)
+  const lost = checking()
+  lost.keep('one\n\n  two')
+  lost.keep('now', { at: T0 - 2 * MIN + 1 })
+  expect(await runCommand('replies', lost.ctx)).toBe([
+    'acme/api#8: it was not posted. Your text:', '  one', '  ', '    two',
+    'acme/api#8: still being sent.',
+    '/pr-watch replies clear removes the ones that were not posted.',
+  ].join('\n'))
+  const dead = checking({ dead: true })
+  dead.keep('x')
+  expect(await runCommand('replies', dead.ctx)).toBe("acme/api#8: couldn't check; try again later.")
+  const elsewhere = checking({ hosts: 'ghe.example.test' })
+  elsewhere.keep('x')
+  expect(await runCommand('replies', elsewhere.ctx)).toBe("acme/api#8: couldn't check; try again later.")
+  expect(elsewhere.run.calls).toEqual([])
+})
+
+test('replies: a found reply is forgotten and a missing one kept', async () => {
+  const c = checking({ has: ['went'] })
+  c.keep('went')
+  c.keep('lost')
+  await runCommand('replies', c.ctx)
+  expect(await c.left()).toEqual([['lost', true]])
+  const dead = checking({ dead: true })
+  dead.keep('x')
+  await runCommand('replies', dead.ctx)
+  expect(await dead.left()).toEqual([['x', false]])
+})
+
+test('replies: one sent again while it was being checked is left alone', async () => {
+  const c = checking()
+  c.keep('x')
+  const check = c.ctx.run
+  c.ctx.run = async (argv, init) => {
+    c.kv.bump(`${POST_PREFIX}x`)
+    return check(argv, init)
+  }
+  expect(await runCommand('replies', c.ctx)).toBe("acme/api#8: couldn't check; try again later.")
+  expect(await c.left()).toEqual([['x', false]])
+})
+
+test('replies never sends anything', async () => {
+  const c = checking({ has: ['went'] })
+  c.keep('went')
+  c.keep('lost')
+  await runCommand('replies', c.ctx)
+  await runCommand('replies clear', c.ctx)
+  expect(c.run.calls).toHaveLength(2)
+  for (const argv of c.run.calls) expect(isReadOnlyGh(argv)).toBe(true)
+})
+
+test('replies clear removes only what was not posted', async () => {
+  const c = checking()
+  c.keep('sending', { at: T0 })
+  c.keep('unknown')
+  expect(await runCommand('replies clear', c.ctx)).toBe('Nothing to remove.')
+  c.keep('lost', { isMissing: true })
+  expect(await runCommand('replies clear', c.ctx)).toBe('Removed 1 reply.')
+  expect((await c.left()).map(([text]) => text).sort()).toEqual(['sending', 'unknown'])
+  c.keep('a', { isMissing: true })
+  c.keep('b', { isMissing: true })
+  expect(await runCommand('replies clear', c.ctx)).toBe('Removed 2 replies.')
+  expect(await runCommand('replies all', c.ctx)).toContain('Usage: ')
+})
+
+test('replies works only when typed', async () => {
+  const c = checking({ isTyped: false })
+  c.keep('lost', { isMissing: true })
+  for (const args of ['replies', 'replies clear']) {
+    expect(await runCommand(args, c.ctx)).toBe('/pr-watch replies works only when you type it in Claude Code.')
+  }
+  expect(c.run.calls).toEqual([])
+  expect(await c.left()).toEqual([['lost', true]])
+})
+
+test('replies: hidden characters in the stored text are not drawn', async () => {
+  const c = checking()
+  const long = 'w'.repeat(1_000)
+  c.keep(`a${String.fromCharCode(0x202e)}b${String.fromCharCode(27)}[2J\n\tc\n${long}`)
+  expect(await runCommand('replies', c.ctx)).toBe([
+    'acme/api#8: it was not posted. Your text:', '  ab[2J', '      c', `  ${long}`,
+    '/pr-watch replies clear removes the ones that were not posted.',
+  ].join('\n'))
+})
+
+test('status counts unconfirmed replies', async () => {
+  const c = checking()
+  c.keep('sending', { at: T0 })
+  expect(await runCommand('status', c.ctx)).toBe('PR watch: 2 need you · 1 waiting')
+  c.keep('x')
+  expect(await runCommand('status', c.ctx)).toBe('PR watch: 2 need you · 1 waiting · 1 reply unconfirmed')
 })
