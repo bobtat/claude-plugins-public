@@ -690,6 +690,26 @@ test('an enterprise managed login with an underscore is searched', async () => {
   expect(searches(run).map((a) => arg(a, 'q='))).toEqual(['is:pr is:open archived:false sort:created-asc author:me_acme'])
 })
 
+test('a PR I merged myself is dropped without a notification; one merged by others is raised', async () => {
+  let second = false
+  const by = (login: string): RunAnswer => ({ stdout: JSON.stringify({ data: { repository: { pullRequest: { state: 'MERGED', mergedBy: { login } } } } }) })
+  const { kv, clock, notify, w } = world({
+    login: () => ({ stdout: 'me_acme\n' }),
+    search: () => ({ stdout: searchPage(second ? [] : [prNode({ number: 7 }), prNode({ number: 8 })], null) }),
+    prState: (_h, _o, _r, n) => by(n === 7 ? 'Me_Acme' : 'alice'),
+  })
+  await w.start()
+  await flush()
+  second = true
+  await clock.advance(5 * MIN)
+  await flush()
+  const s = stateOf(kv)
+  expect(s.prs[KEY7]).toBeUndefined()
+  expect(s.items.filter((i) => i.pr === KEY7)).toEqual([])
+  expect(s.prs[KEY8]?.state).toBe('MERGED')
+  expect(itemsSent(notify.sent).map((i) => `${i.kind} ${i.pr}`)).toEqual([`merged ${KEY8}`])
+})
+
 test('a partial answer is used and reported', async () => {
   const { kv, w } = world({
     search: () => ({

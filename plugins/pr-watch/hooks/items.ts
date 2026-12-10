@@ -1,6 +1,7 @@
 import { fingerprint, isWatched } from './config'
 import type { Config } from './config'
-import type { CommentRef, Item, ItemKind, PrKey, PrRecord, PrSnapshot, PrState, Request, WatchState } from './types'
+import type { Lookup } from './github'
+import type { CommentRef, Item, ItemKind, PrKey, PrRecord, PrSnapshot, Request, WatchState } from './types'
 
 const MINUTE = 60_000
 const DAY = 24 * 60 * MINUTE
@@ -226,7 +227,7 @@ const compareItems = (a: Item, b: Item): number =>
   a.pr < b.pr ? -1 : a.pr > b.pr ? 1 : KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 
 export function nextState(
-  prev: WatchState, host: string, me: string, prs: PrSnapshot[], missing: Record<PrKey, PrState | null>, cfg: Config, now: number,
+  prev: WatchState, host: string, me: string, prs: PrSnapshot[], missing: Record<PrKey, Lookup | null>, cfg: Config, now: number,
 ): { state: WatchState; raised: Item[] } {
   const oldItems = new Map<PrKey, Item[]>()
   for (const i of prev.items) {
@@ -252,7 +253,8 @@ export function nextState(
     const rec = prev.prs[snap.key]
     const old = oldItems.get(snap.key) ?? []
     if (snap.state !== 'OPEN') {
-      if (rec) put(closePr(rec, snap.state, old, now))
+      // Not put when I merged it: the record and its items go, like a lookup's MERGED_BY_ME.
+      if (rec && !snap.mergedByMe) put(closePr(rec, snap.state, old, now))
     } else if (isWatched(cfg, snap)) {
       openNow.add(snap.key)
       put(openPr(prev, snap, rec, old, me, cfg, now))
@@ -264,6 +266,8 @@ export function nextState(
     if (handled.has(key) || !rec || rec.host !== host) continue
     handled.add(key)
     const old = oldItems.get(key) ?? []
+    // Not put: the record and its items go, and the next prune drops their remembered ids.
+    if (state === 'MERGED_BY_ME') continue
     if (state === null) {
       const failedSince = rec.lookupFailedSince ?? now
       const record = { ...rec, lookupFailedSince: failedSince, lastLookupAt: now }

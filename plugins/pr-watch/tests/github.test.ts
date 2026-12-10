@@ -106,6 +106,7 @@ test('parseSearch maps a node to a snapshot', () => {
       changesRequestedBy: null,
       requestedByMe: [],
       isTruncated: false,
+      mergedByMe: false,
     },
   ])
 })
@@ -320,13 +321,38 @@ test('a final page has no cursor even if one is present', () => {
 
 test('parsePrState reads the state or answers null', () => {
   const answer = (state: unknown) => JSON.stringify({ data: { repository: { pullRequest: { state } } } })
-  expect(parsePrState(answer('MERGED'))).toBe('MERGED')
-  expect(parsePrState(answer('CLOSED'))).toBe('CLOSED')
-  expect(parsePrState(answer('OPEN'))).toBe('OPEN')
-  expect(parsePrState(answer('DRAFT'))).toBe(null)
-  expect(parsePrState(JSON.stringify({ data: { repository: { pullRequest: null } } }))).toBe(null)
-  expect(parsePrState(JSON.stringify({ data: { repository: null } }))).toBe(null)
-  expect(parsePrState('nope')).toBe(null)
+  expect(parsePrState(answer('MERGED'), 'me')).toBe('MERGED')
+  expect(parsePrState(answer('CLOSED'), 'me')).toBe('CLOSED')
+  expect(parsePrState(answer('OPEN'), 'me')).toBe('OPEN')
+  expect(parsePrState(answer('DRAFT'), 'me')).toBe(null)
+  expect(parsePrState(JSON.stringify({ data: { repository: { pullRequest: null } } }), 'me')).toBe(null)
+  expect(parsePrState(JSON.stringify({ data: { repository: null } }), 'me')).toBe(null)
+  expect(parsePrState('nope', 'me')).toBe(null)
+})
+
+test('parsePrState tells my own merge apart from anyone else\'s', () => {
+  const merged = (mergedBy: unknown) => JSON.stringify({ data: { repository: { pullRequest: { state: 'MERGED', mergedBy } } } })
+  expect(parsePrState(merged({ login: 'me_acme' }), 'me_acme')).toBe('MERGED_BY_ME')
+  expect(parsePrState(merged({ login: 'Me_Acme' }), 'me_acme')).toBe('MERGED_BY_ME')
+  expect(parsePrState(merged({ login: 'alice' }), 'me_acme')).toBe('MERGED')
+  expect(parsePrState(merged(null), 'me_acme')).toBe('MERGED')
+  expect(parsePrState(merged({ login: 42 }), 'me_acme')).toBe('MERGED')
+  expect(parsePrState(merged({ login: 'me' }), 'me_acme')).toBe('MERGED')
+})
+
+test('parseSearch marks a PR merged by me, and only that one', () => {
+  const pr = (o: object) => only([prNode(o)])
+  expect(pr({ state: 'MERGED', mergedBy: 'ME' }).mergedByMe).toBe(true)
+  expect(pr({ state: 'MERGED', mergedBy: 'alice' }).mergedByMe).toBe(false)
+  expect(pr({ state: 'MERGED', mergedBy: null }).mergedByMe).toBe(false)
+  expect(pr({ state: 'OPEN' }).mergedByMe).toBe(false)
+  expect(SEARCH_QUERY).toContain('mergedBy { login }')
+})
+
+test('the lookup asks who merged the PR and is still a read', () => {
+  const query = prStateArgv('github.com', 'acme', 'api', 7).find((a) => a.startsWith('query='))!
+  expect(query).toContain('mergedBy { login }')
+  expect(query).not.toMatch(/mutation/i)
 })
 
 test('mentions keep an underscore in a login', () => {

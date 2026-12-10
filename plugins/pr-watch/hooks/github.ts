@@ -8,7 +8,7 @@ export const SEARCH_QUERY = `query($q: String!, $after: String) {
     pageInfo { hasNextPage endCursor }
     nodes {
       ... on PullRequest {
-        number url title isDraft state headRefName headRefOid baseRefName mergeable reviewDecision
+        number url title isDraft state headRefName headRefOid baseRefName mergeable reviewDecision mergedBy { login }
         repository { name owner { login } }
         commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
         reviews(last: 20) { totalCount nodes { id state submittedAt body comments { totalCount } author { login __typename } } }
@@ -22,7 +22,10 @@ export const SEARCH_QUERY = `query($q: String!, $after: String) {
 }`
 
 const PR_STATE_QUERY =
-  'query($owner: String!, $repo: String!, $n: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $n) { state } } }'
+  'query($owner: String!, $repo: String!, $n: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $n) { state mergedBy { login } } } }'
+
+// A merge the person made themselves needs no telling.
+export type Lookup = PrState | 'MERGED_BY_ME'
 
 export const versionArgv = (): string[] => ['gh', '--version']
 export const loginArgv = (host: string): string[] => ['gh', 'api', 'user', '--hostname', host, '--jq', '.login']
@@ -180,6 +183,7 @@ function parseNode(host: string, me: string, node: Json): PrSnapshot {
     mergeable: (node.mergeable === 'MERGEABLE' || node.mergeable === 'CONFLICTING' ? node.mergeable : 'UNKNOWN') as Mergeable,
     decision, checks: rollupOf(node),
     comments, lastReviewAt, changesRequestedBy, requestedByMe, isTruncated,
+    mergedByMe: state === 'MERGED' && isObject(node.mergedBy) && sameLogin(str(node.mergedBy.login) ?? '', me),
   }
 }
 
@@ -208,11 +212,16 @@ export function parseSearch(host: string, me: string, stdout: string): SearchRes
   }
 }
 
-export function parsePrState(stdout: string): PrState | null {
+export function parsePrState(stdout: string, me: string): Lookup | null {
   const root = parseJson(stdout)
   if (!isObject(root) || !isObject(root.data) || !isObject(root.data.repository) || !isObject(root.data.repository.pullRequest)) return null
-  const state = root.data.repository.pullRequest.state
-  return state === 'OPEN' || state === 'CLOSED' || state === 'MERGED' ? state : null
+  const pr = root.data.repository.pullRequest
+  const state = pr.state
+  if (state === 'MERGED') {
+    const by = isObject(pr.mergedBy) ? str(pr.mergedBy.login) : null
+    return by !== null && sameLogin(by, me) ? 'MERGED_BY_ME' : 'MERGED'
+  }
+  return state === 'OPEN' || state === 'CLOSED' ? state : null
 }
 
 export function classifyGhError(exitCode: number, stderr: string, parsed: SearchResult | null): HostErrorKind {
