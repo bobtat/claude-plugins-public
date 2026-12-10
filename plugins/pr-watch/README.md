@@ -36,9 +36,10 @@ Then:
 | `/pr-watch stop` | Stops watching and releases the watch. In a session that is not watching, says which one is |
 | `/pr-watch status` | Opens the panel and prints the status line |
 | `/pr-watch dismiss <owner/repo#N or #N>` | Dismisses what is currently raised on one PR. In the watching session the list updates at once; from another session, within about a minute |
-| `/pr-watch reply <owner/repo#N or #N> post:<text>` | Posts your text to one watched PR, as you. It first asks where: the conversation, or one of the two newest review threads waiting on you. Nothing is posted until you choose. Works in any session, watching or not |
-| `/pr-watch replies` | Checks each reply GitHub did not confirm, and says whether it was posted; shows the text of one that was not |
+| `/pr-watch reply <owner/repo#N or #N> post:<text>` | Posts your text to one watched PR, as you. It first shows the start of your text and asks where it should go: the conversation, or one of the two newest review threads waiting on you. Nothing is posted until you choose. Works in any session, watching or not |
+| `/pr-watch replies` | Checks each reply GitHub did not confirm, and says whether it was posted; shows the text of one that was not, or that could not be checked |
 | `/pr-watch replies clear` | Removes the replies found not to have been posted |
+| `/pr-watch replies clear all` | Removes every unconfirmed reply, including any that could not be checked and may have been posted |
 | `/pr-watch setup` | Checks `gh` for each host, lists your open-PR repositories and tests notifications |
 
 ## What it shows

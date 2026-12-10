@@ -465,7 +465,7 @@ test('register: a typed reply asks in the dialog, and an unanswered one posts no
   })
   await startSession($)
   expect(await command($, 'reply #7 post:x')).toBe('Not posted.')
-  expect(JSON.stringify(asked)).toContain('Where should this go on acme/api#7?')
+  expect(JSON.stringify(asked)).toContain('go on acme/api#7?')
   expect(d.runs.some((argv) => argv.includes('--input'))).toBe(false)
 })
 
@@ -497,3 +497,18 @@ test('register: a reply left by a killed session shows after a restart', async (
   await clock.advance(VIEW_MS)
   expect(d.lastStatus()).toBe('PR watch: 1 reply unconfirmed')
 })
+
+for (const kind of ['bridge', 'sdk', 'unclassified'] as const) {
+  test(`register: a reply from ${kind} is refused before any gh call`, async ($, on) => {
+    mock.clock(on, { now: T0 })
+    const kv = memoryKv()
+    kv.seed(STATE_KEY, watchState([record()], []))
+    storeOver(on, kv)
+    const d = desk(on)
+    await startSession($)
+    const before = d.runs.length
+    const r = await $.command.run({ command: 'pr-watch', args: 'reply #7 post:x', origin: { kind }, presentation: { isFullscreen: false, columns: 160 } })
+    expect('text' in r && r.text).toBe('Replies can only be sent by typing the command in Claude Code.')
+    expect(d.runs.slice(before)).toEqual([])
+  })
+}

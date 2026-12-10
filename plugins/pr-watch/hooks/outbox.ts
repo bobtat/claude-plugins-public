@@ -11,13 +11,14 @@ const MAX_KEPT = 20
 // Longer than a send and its check can take.
 const SENDING_MS = 120_000
 const THREADS_OFFERED = 2
-const LABEL_COLUMNS = 50
+const LOGIN_COLUMNS = 20
+const PATH_COLUMNS = 24
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/
 const COMMENT_URL = /^https:\/\/([A-Za-z0-9.-]+)\/[A-Za-z0-9._\/#-]{1,300}$/
 const HOST = /^[a-z0-9][a-z0-9.-]*$/
 
 const PLACES_QUERY =
-  'query($owner: String!, $repo: String!, $n: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $n) { id reviewThreads(last: 50) { nodes { id isResolved path comments(last: 1) { nodes { createdAt viewerDidAuthor author { login } } } } } } } }'
+  'query($owner: String!, $repo: String!, $n: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $n) { id reviewThreads(last: 50) { nodes { id isResolved path line comments(last: 1) { nodes { createdAt viewerDidAuthor author { login } } } } } } } }'
 const CHECK_QUERY =
   'query($id: ID!) { node(id: $id) { ... on PullRequest { comments(last: 100) { nodes { body url viewerDidAuthor } } } ... on PullRequestReviewThread { comments(last: 100) { nodes { body url viewerDidAuthor } } } } }'
 const ADD_COMMENT =
@@ -71,16 +72,17 @@ export async function readPlaces(run: Run, rec: PrRecord): Promise<{ places: Pla
     const last = nodesOf(thread.comments)?.[0]
     if (typeof thread.id !== 'string' || thread.id === '' || thread.isResolved === true || !last || last.viewerDidAuthor === true) continue
     const login = at(last.author, 'login')
-    const path = typeof thread.path === 'string' ? thread.path.split('/').pop()! : ''
-    const who = typeof login === 'string' && LOGIN.test(login) ? login : 'someone'
+    const path = typeof thread.path === 'string' ? safeLine(thread.path.split('/').slice(-2).join('/'), PATH_COLUMNS) : ''
+    const line = Number.isSafeInteger(thread.line) && (thread.line as number) > 0 ? `:${thread.line}` : ''
+    const who = typeof login === 'string' && LOGIN.test(login) ? safeLine(login, LOGIN_COLUMNS) : 'someone'
     waiting.push({
       subject: thread.id, when: typeof last.createdAt === 'string' ? last.createdAt : '',
-      label: safeLine(`Reply to ${who} on ${safeLine(path, 200) || 'a file'}`, LABEL_COLUMNS),
+      label: `Reply to ${who} on ${path || 'a file'}${line}`,
     })
   }
   waiting.sort((a, b) => (a.when > b.when ? -1 : a.when < b.when ? 1 : 0))
   const offered = waiting.slice(0, THREADS_OFFERED).map(({ subject, label }, i, all) => ({
-    subject, isThread: true, label: all.slice(0, i).some((p) => p.label === label) ? `${label} (${i + 1})` : label,
+    subject, isThread: true, label: all.slice(0, i).some((p) => p.label === label) ? `${label} (older)` : label,
   }))
   return { places: [{ subject: id, isThread: false, label: 'The conversation' }, ...offered], more: waiting.length - offered.length }
 }
@@ -204,6 +206,17 @@ export async function listPosts(kv: Kv): Promise<{ key: string; version: number;
   }
 }
 
+// Every stored reply but one on its way, readable or not. How many were removed.
+export async function clearAllPosts(kv: Kv, now: number): Promise<number> {
+  let removed = 0
+  for (const key of (await kv.keys()).filter((k) => k.startsWith(POST_PREFIX))) {
+    const { value, version } = await kv.getVersioned(key)
+    const post = asPost(value)
+    if (!(post !== null && isSending(post, now)) && await kv.del(key, version)) removed++
+  }
+  return removed
+}
+
 // A clock set back must not leave a reply looking on its way for hours.
 export const isSending = (p: Post, now: number): boolean => now >= p.at && now - p.at < SENDING_MS
 
@@ -214,6 +227,8 @@ export async function countUnconfirmed(kv: Kv, now: number): Promise<number> {
 // Null when GitHub could not say.
 export async function checkPost(run: Run, p: Post): Promise<{ found: true; url: string | null } | { found: false } | null> {
   const answer = await ask(run, ['gh', 'api', 'graphql', '--hostname', p.host, '-f', 'query=' + CHECK_QUERY, '-f', 'id=' + p.subject])
+  // Beside an error the list may be short, and a reply wrongly called missing gets sent twice.
+  if (at(answer, 'errors') !== undefined) return null
   const comments = nodesOf(at(answer, 'data', 'node', 'comments'))
   if (comments === null) return null
   const mine = comments.find((c) => c.viewerDidAuthor === true && typeof c.body === 'string' && c.body.includes(markerText(p)))

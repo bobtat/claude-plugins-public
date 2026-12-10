@@ -9,7 +9,7 @@ import type { RunAnswer } from './support'
 const ch = (...codes: number[]) => String.fromCodePoint(...codes)
 const URL7 = 'https://github.com/acme/api/pull/7#issuecomment-1'
 const PLACE: Place = { subject: 'PR_7', isThread: false, label: 'The conversation' }
-const THREAD: Place = { subject: 'T_1', isThread: true, label: 'Reply to alice on app.ts' }
+const THREAD: Place = { subject: 'T_1', isThread: true, label: 'Reply to alice on src/app.ts' }
 const post = (text = 'Fixed.', place = PLACE): Post => newPost(record(), place, text, T0)
 
 const thread = (id: string, path: string, login: string, at: string, over: object = {}) => ({
@@ -43,8 +43,8 @@ test('places: the conversation first, then the newest threads waiting on me', as
   ))
   expect(await readPlaces(run, record())).toEqual({ places: [
     PLACE,
-    { subject: 'T_b', isThread: true, label: 'Reply to bob on b.ts' },
-    { subject: 'T_a', isThread: true, label: 'Reply to alice on app.ts' },
+    { subject: 'T_b', isThread: true, label: 'Reply to bob on lib/b.ts' },
+    { subject: 'T_a', isThread: true, label: 'Reply to alice on src/app.ts' },
   ], more: 0 })
   for (const argv of run.calls) expect(isReadOnlyGh(argv)).toBe(true)
 })
@@ -54,7 +54,7 @@ test('places: a third waiting thread is counted, and a repeated label is told ap
   const found = await readPlaces(fakeRun(() => placesOut(t('T_1', '10'), t('T_2', '11'), t('T_3', '12'))), record())
   expect(found?.more).toBe(1)
   expect(found?.places.map((p) => [p.subject, p.label])).toEqual([
-    ['PR_7', 'The conversation'], ['T_3', 'Reply to alice on app.ts'], ['T_2', 'Reply to alice on app.ts (2)'],
+    ['PR_7', 'The conversation'], ['T_3', 'Reply to alice on src/app.ts'], ['T_2', 'Reply to alice on src/app.ts (older)'],
   ])
 })
 
@@ -65,8 +65,8 @@ test('places: hostile names are made safe', async () => {
   )), record())
   expect(found?.places).toHaveLength(2)
   const label = found!.places[1]!.label
-  expect(label.startsWith('Reply to someone on a b')).toBe(true)
-  expect(label.length).toBeLessThanOrEqual(50)
+  expect(label.startsWith('Reply to someone on x/a b')).toBe(true)
+  expect(label.length).toBeLessThanOrEqual(60)
   expect(label).not.toContain(ch(0x202e))
 })
 
@@ -240,4 +240,34 @@ test('listPosts skips what is not a post, oldest first', async () => {
   expect((await listPosts(kv)).map((x) => x.key)).toEqual(['post:b', 'post:a'])
   kv.keys = async () => { throw new Error('no') }
   expect(await listPosts(kv)).toEqual([])
+})
+
+test('places: threads on files of one name are told apart by folder and line', async () => {
+  const t = (id: string, path: string, line: unknown) => thread(id, path, 'alice', `2026-12-01T10:00:0${id}Z`, { line })
+  const labels = async (...threads: object[]) => (await readPlaces(fakeRun(() => placesOut(...threads)), record()))!.places.slice(1).map((p) => p.label)
+  expect(await labels(t('2', 'web/a/index.ts', 12), t('1', 'web/b/index.ts', null))).toEqual(['Reply to alice on a/index.ts:12', 'Reply to alice on b/index.ts'])
+  expect(await labels(t('2', 'a.ts', 12), t('1', 'a.ts', 40))).toEqual(['Reply to alice on a.ts:12', 'Reply to alice on a.ts:40'])
+  expect(await labels(t('2', 'a.ts', '12'), t('1', 'a.ts', -1))).toEqual(['Reply to alice on a.ts', 'Reply to alice on a.ts (older)'])
+  expect(await labels(t('2', `${'x'.repeat(90)}/${'y'.repeat(90)}.ts`, 12345))).toEqual([expect.stringMatching(/:12345$/)])
+})
+
+test('a check that came back with errors settles nothing', async () => {
+  const out = JSON.stringify({ data: { node: { comments: { nodes: [] } } }, errors: [{ type: 'INTERNAL' }] })
+  expect(await checkPost(fakeRun(() => ({ exitCode: 1, stdout: out })), post())).toBe(null)
+})
+
+test('two sessions sending a missing reply again send it once', async () => {
+  const kv = memoryKv()
+  await sendPost(kv, github('reject'), post())
+  const key = (await keysOf(kv))[0]!
+  kv.seed(key, { ...(kv.peek(key) as Post), isMissing: true })
+  const read = kv.getVersioned
+  kv.getVersioned = async (k) => {
+    const held = await read(k)
+    kv.bump(k)
+    return held
+  }
+  const run = github(commentOut())
+  expect(await sendPost(kv, run, post())).toEqual({ kind: 'duplicate' })
+  expect(run.calls).toEqual([])
 })
