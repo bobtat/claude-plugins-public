@@ -69,17 +69,23 @@ export function memoryKv(): Kv & {
 
 export type RunAnswer = { exitCode?: number; stdout?: string; stderr?: string }
 
+type RunInit = Parameters<Run>[1]
+export type FakeRun = Run & { calls: string[][]; inits: (RunInit | undefined)[] }
+
 export function fakeRun(
-  answers: (argv: string[]) => RunAnswer | 'reject' | Promise<RunAnswer | 'reject'>,
-): Run & { calls: string[][] } {
+  answers: (argv: string[], init?: RunInit) => RunAnswer | 'reject' | Promise<RunAnswer | 'reject'>,
+): FakeRun {
   const calls: string[][] = []
-  const run = (async (argv: string[]) => {
+  const inits: (RunInit | undefined)[] = []
+  const run = (async (argv: string[], init?: RunInit) => {
     calls.push(argv)
-    const answer = await answers(argv)
+    inits.push(init)
+    const answer = await answers(argv, init)
     if (answer === 'reject') throw new Error('process failed to start or timed out')
     return { exitCode: answer.exitCode ?? 0, stdout: answer.stdout ?? '', stderr: answer.stderr ?? '' }
-  }) as Run & { calls: string[][] }
+  }) as FakeRun
   run.calls = calls
+  run.inits = inits
   return run
 }
 
@@ -345,10 +351,30 @@ export function isReadOnlyGh(argv: string[]): boolean {
   for (let i = 0; i < pairs.length; i += 2) {
     const [flag, value] = [pairs[i]!, pairs[i + 1]!]
     if (/mutation/i.test(value)) return false
-    const ok = flag === '-f' ? /^(query|q|after|owner|repo)=/.test(value) : flag === '-F' && /^n=[1-9]\d*$/.test(value)
+    const ok = flag === '-f' ? /^(query|q|after|owner|repo|id)=/.test(value) : flag === '-F' && /^n=[1-9]\d*$/.test(value)
     if (!ok) return false
   }
   return true
+}
+
+const WRITES = [
+  'mutation($id: ID!, $body: String!) { addComment(input: {subjectId: $id, body: $body}) { commentEdge { node { url } } } }',
+  'mutation($id: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $id, body: $body}) { comment { url state } } }',
+]
+// Exactly the two writes pr-watch may make, each spelled out.
+export function isAllowedWrite(argv: string[], stdin: string | undefined): boolean {
+  const want = ['gh', 'api', 'graphql', '--hostname', argv[4] ?? '', '--method', 'POST', '--input', '-']
+  if (!/^[a-z0-9][a-z0-9.-]*$/.test(argv[4] ?? '') || argv.length !== want.length || !want.every((w, i) => argv[i] === w)) return false
+  let sent: { query?: unknown; variables?: Record<string, unknown> }
+  try {
+    sent = JSON.parse(stdin ?? '')
+  } catch {
+    return false
+  }
+  const keys = (v: object | undefined) => Object.keys(v ?? {}).sort().join()
+  const isText = (v: unknown) => typeof v === 'string' && v !== ''
+  return keys(sent) === 'query,variables' && WRITES.includes(sent.query as string)
+    && keys(sent.variables) === 'body,id' && isText(sent.variables!.id) && isText(sent.variables!.body)
 }
 
 export const command = ($: Engine, args: string): Promise<string> =>

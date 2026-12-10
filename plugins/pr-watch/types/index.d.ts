@@ -71,6 +71,17 @@ export interface WatchState {
 }
 export interface Lock { holder: string; generation: number; sessionId: string; machine: string; startedAt: number; heartbeat: number; released: boolean }   // never deleted, so the generation only grows
 export type Request = { kind: 'dismiss'; pr: PrKey; itemIds: string[]; at: number }
+// A reply the person typed, kept from before it is sent until GitHub is known to have it or not.
+export interface Post {
+  version: 1
+  pr: PrKey; host: string
+  subject: string                      // node id: the PR's, or the review thread's
+  isThread: boolean
+  text: string                         // without the marker
+  marker: string                       // 16 hex characters
+  at: number                           // when it was sent
+  isMissing: boolean                   // looked for on GitHub and not found
+}
 export type PollStage = 'reading state' | 'reading requests' | 'polling' | 'saving' | 'notifying'
 // pollFailing: where the last poll threw, or null
 export interface Health { saveFailedAt: number | null; notifyFailing: boolean; tookOver: boolean; pollFailing: PollStage | null }
