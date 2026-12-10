@@ -1113,7 +1113,7 @@ test('a state from a newer pr-watch is never overwritten and nothing is polled',
   const kv = counting(base)
   const clock = fakeClock(T0)
   const run = gh({ search: () => one() })
-  const newer = { version: 2, prs: { x: { anything: true } }, future: 'field' }
+  const newer = { version: 3, prs: { x: { anything: true } }, future: 'field' }
   base.seed(STATE_KEY, newer)
   const w = make({ kv, clock, run })
   expect(await w.start()).toBe('Watching github.com; the first poll is running.')
@@ -1147,14 +1147,15 @@ test('a stored PR number that is not a positive integer is never passed to gh', 
     key: `github.com/acme/api#${String(n)}`, host: 'github.com', owner: 'acme', repo: 'api', number: n,
     url: 'https://github.com/acme/api/pull/1', title: 't', isDraft: false, state: 'OPEN', headSha: 'a',
     mergeable: 'MERGEABLE', decision: null, checks: 'SUCCESS', seen: '', resolved: {}, isTruncated: false,
-    firstSeen: T0, closedAt: null, lookupFailedSince: null,
+    firstSeen: T0, closedAt: null, lookupFailedSince: null, acting: [], atStart: null, readAt: T0,
   })
   const bad = ['@/etc/passwd', 0, -3, 1.5, 2 ** 60, '7']
   kv.seed(STATE_KEY, { ...good, prs: Object.fromEntries(bad.map((n) => [`github.com/acme/api#${String(n)}`, rec(n)])) })
   await clock.advance(5 * MIN)
   await flush()
   expect(run.calls.filter(isLookup)).toEqual([])
-  expect(Object.keys(stateOf(kv).prs)).toHaveLength(bad.length)
+  // The two that are not numbers are dropped with their records.
+  expect(Object.keys(stateOf(kv).prs)).toHaveLength(bad.length - 2)
 })
 
 test('a lock that cannot be taken says so', async () => {
@@ -1289,4 +1290,33 @@ test('a throw inside a poll is reported and the next good poll clears it', async
   await minutes(clock, 5)
   expect(w.health().pollFailing).toBe(null)
   expect(stateOf(kv).prs[KEY7]?.state).toBe('OPEN')
+})
+
+test('a version 1 state is polled without raising anything again', async () => {
+  const { kv, clock, notify, w } = world({ search: () => one() })
+  await w.start()
+  await flush()
+  expect(itemsSent(notify.sent)).toHaveLength(1)
+  await w.stop()
+
+  const now2 = stateOf(kv)
+  const { acting: _a, atStart: _s, readAt: _r, ...rec } = now2.prs[KEY7]!
+  kv.seed(STATE_KEY, { ...now2, version: 1, prs: { [KEY7]: rec } })
+  await w.start()
+  await minutes(clock, 6)
+  expect(itemsSent(notify.sent)).toHaveLength(1)
+  expect(stateOf(kv).version).toBe(2)
+  expect(stateOf(kv).prs[KEY7]).toMatchObject({ readAt: T0 + 5 * MIN })
+})
+
+test('one garbage record does not break polling', async () => {
+  const { kv, w } = world({ search: () => one() })
+  await w.start()
+  await flush()
+  await w.stop()
+  kv.seed(STATE_KEY, { ...stateOf(kv), prs: { ...stateOf(kv).prs, [KEY8]: { host: 'github.com', closedAt: null } } })
+  await w.start()
+  await flush()
+  expect(w.health().pollFailing).toBe(null)
+  expect(Object.keys(stateOf(kv).prs)).toEqual([KEY7])
 })

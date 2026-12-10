@@ -23,7 +23,7 @@ const MACHINE = /^[A-Za-z0-9._-]{1,64}$/
 // old code stored as absent instead of misreading it.
 const holderAtom = atom({ plugin: 'pr-watch', key: 'holder' } as const, '', { shape: 'holder-1' })
 const NO_VIEW: PrWatchView = { state: emptyState(), lock: null, health: null }
-const viewAtom = atom({ plugin: 'pr-watch', key: 'view' } as const, NO_VIEW, { shape: 'view-1' })
+const viewAtom = atom({ plugin: 'pr-watch', key: 'view' } as const, NO_VIEW, { shape: 'view-2' })
 
 interface App { ctx: CommandContext; watcher: Watcher; run: Run; platform: string; refresh: () => Promise<void>; timer: Kept; holder: string }
 

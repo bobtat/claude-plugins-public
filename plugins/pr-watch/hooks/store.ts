@@ -1,6 +1,6 @@
 import type { Kv } from './deps'
 import { emptyState } from './items'
-import type { Lock, Request, WatchState } from './types'
+import type { Item, Lock, PrRecord, Request, WatchState } from './types'
 
 export const STALE_MS = 5 * 60_000
 export const HEARTBEAT_MS = 60_000
@@ -11,17 +11,63 @@ export const REQUEST_PREFIX = 'req:'
 const REQUEST_MAX_AGE_MS = 24 * 60 * 60_000
 const DUPLICATE_WINDOW_MS = 60_000
 const TAKE_ATTEMPTS = 3
+const STATE_VERSION = 2
 
 type Me = { holder: string; generation: number }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
+const isString = (v: unknown): v is string => typeof v === 'string'
+const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+const isBoolean = (v: unknown): v is boolean => typeof v === 'boolean'
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every(isString)
+const orNull = (is: (v: unknown) => boolean) => (v: unknown) => v === null || is(v)
+const orAbsent = (is: (v: unknown) => boolean) => (v: unknown) => v === undefined || is(v)
+
+type Fields = Record<string, (v: unknown) => boolean>
+const hasFields = (v: unknown, fields: Fields): v is Record<string, unknown> =>
+  isObject(v) && Object.entries(fields).every(([k, is]) => is(v[k]))
+
+// Only the types the code relies on: an unknown kind or check is left as it is.
+const RECORD: Fields = {
+  key: isString, host: isString, owner: isString, repo: isString, number: isNumber, url: isString, title: isString,
+  isDraft: isBoolean, state: isString, headSha: isString, mergeable: isString, decision: orNull(isString), checks: isString,
+  seen: isString, resolved: (v) => isObject(v) && Object.values(v).every(isString), isTruncated: isBoolean,
+  firstSeen: isNumber, closedAt: orNull(isNumber), lookupFailedSince: orNull(isNumber), lastLookupAt: orAbsent(isNumber),
+  acting: isStrings, atStart: orNull(isString), readAt: isNumber,
+}
+const ITEM: Fields = {
+  id: isString, pr: isString, kind: isString, reason: isString, anchor: isString, commentIds: isStrings,
+  since: isNumber, hold: orAbsent(isString),
+}
+const HOST_ERROR: Fields = { kind: isString, detail: isString, since: isNumber }
+const BACKOFF: Fields = { until: isNumber, intervalMs: isNumber }
+const WATCHED: Fields = { shown: isNumber, total: isNumber }
+
+function only<T>(map: unknown, is: (v: unknown, key: string) => boolean): Record<string, T> {
+  return Object.fromEntries(Object.entries(map as Record<string, unknown>).filter(([k, v]) => is(v, k))) as Record<string, T>
+}
+
+// Reads versions 1 and 2. One bad entry is dropped alone, since a throw on it would end every poll.
 function asState(value: unknown): WatchState {
-  if (!isObject(value) || value.version !== 1) return emptyState()
+  if (!isObject(value) || (value.version !== 1 && value.version !== STATE_VERSION)) return emptyState()
   const maps = ['started', 'login', 'prs', 'dismissed', 'notified', 'errors', 'backoff', 'watchedOf']
   if (!maps.every((k) => isObject(value[k]))) return emptyState()
-  if (!Array.isArray(value.items) || typeof value.lastPoll !== 'number') return emptyState()
-  return value as unknown as WatchState
+  if (!Array.isArray(value.items) || !isNumber(value.lastPoll)) return emptyState()
+  const lastPoll = value.lastPoll
+  const isOld = value.version === 1
+  const stored = Object.entries(value.prs as Record<string, unknown>).map(([key, rec]) =>
+    [key, isOld && isObject(rec) ? { ...rec, acting: [], atStart: null, readAt: lastPoll } : rec] as const)
+  const prs = Object.fromEntries(stored.filter(([key, rec]) => hasFields(rec, RECORD) && rec.key === key)) as Record<string, PrRecord>
+  const items = value.items.filter((i) => hasFields(i, ITEM) && Object.hasOwn(prs, i.pr as string)) as unknown as Item[]
+  return {
+    version: STATE_VERSION, prs, items, lastPoll,
+    started: only(value.started, isBoolean), login: only(value.login, isString),
+    dismissed: only(value.dismissed, isNumber), notified: only(value.notified, isNumber),
+    errors: only(value.errors, (v) => hasFields(v, HOST_ERROR)),
+    backoff: only(value.backoff, (v) => hasFields(v, BACKOFF)),
+    watchedOf: only(value.watchedOf, (v) => hasFields(v, WATCHED)),
+  }
 }
 
 function asLock(value: unknown): Lock | null {
@@ -40,7 +86,7 @@ const heldBy = (lock: Lock | null, me: Me): lock is Lock =>
 
 // A later pr-watch wrote it; this one must neither read it as its own nor overwrite it.
 const isNewer = (value: unknown): boolean =>
-  isObject(value) && typeof value.version === 'number' && value.version > 1
+  isObject(value) && typeof value.version === 'number' && value.version > STATE_VERSION
 
 // Rejects when the store does.
 export async function readState(kv: Kv): Promise<{ state: WatchState; version: number; newer: boolean }> {

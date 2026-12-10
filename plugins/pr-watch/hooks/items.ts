@@ -22,7 +22,7 @@ const CLOSE_KINDS: ReadonlySet<string> = new Set<ItemKind>(['merged', 'closed'])
 
 export function emptyState(): WatchState {
   return {
-    version: 1, started: {}, login: {}, prs: {}, items: [], dismissed: {}, notified: {},
+    version: 2, started: {}, login: {}, prs: {}, items: [], dismissed: {}, notified: {},
     errors: {}, backoff: {}, watchedOf: {}, lastPoll: 0,
   }
 }
@@ -211,6 +211,7 @@ function openPr(prev: WatchState, snap: PrSnapshot, rec: PrRecord | undefined, o
     mergeable: snap.mergeable, decision: snap.decision, checks: snap.checks,
     seen, resolved, isTruncated: snap.isTruncated,
     firstSeen: rec?.firstSeen ?? now, closedAt: null, lookupFailedSince: null,
+    acting: rec?.acting ?? [], atStart: rec?.atStart ?? '', readAt: now,
   }
   return { record, items: out }
 }
