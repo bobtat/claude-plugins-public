@@ -460,9 +460,9 @@ export class Watcher {
   }
 
   // A host that fails keeps its records and items as they were; only its error changes.
-  private async pollHost(s: WatchState, host: string, now: number, raised: Item[]): Promise<WatchState> {
+  private async pollHost(s: WatchState, host: string, startedAt: number, raised: Item[]): Promise<WatchState> {
     const who = await this.login(host)
-    if (!('login' in who)) return this.failed(s, host, who.kind, who.detail, now)
+    if (!('login' in who)) return this.failed(s, host, who.kind, who.detail, startedAt)
     const me = who.login
 
     const prs = new Map<PrKey, PrSnapshot>()
@@ -474,13 +474,13 @@ export class Watcher {
       try {
         out = await this.deps.run(searchArgv(host, me, after), { timeoutMs: SEARCH_TIMEOUT_MS })
       } catch {
-        return this.failed(s, host, 'timeout', '', now)
+        return this.failed(s, host, 'timeout', '', startedAt)
       }
       const parsed = parseSearch(host, me, out.stdout)
       if (out.exitCode !== 0 || parsed === null) {
         const kind = classifyGhError(out.exitCode, out.stderr, parsed, out.stdout)
-        if (kind !== 'partial') return this.failed(s, host, kind, `exit ${out.exitCode}`, now)
-        if (parsed === null) return this.failed(s, host, kind, partialDetail(parsed), now)
+        if (kind !== 'partial') return this.failed(s, host, kind, `exit ${out.exitCode}`, startedAt)
+        if (parsed === null) return this.failed(s, host, kind, partialDetail(parsed), startedAt)
         partial = parsed
       }
       for (const pr of parsed.prs) if (!prs.has(pr.key)) prs.set(pr.key, pr)
@@ -489,6 +489,8 @@ export class Watcher {
       if (after === null) break
     }
 
+    // The machine may have slept since the poll began, and what came back is from after that.
+    const now = await this.deps.clock.now()
     const { learned, limited: reviewersLimited } = await this.learnReviewers(host, me, [...prs.values()], now)
 
     // A PR the search stops returning but that stays open (an archived repository, an

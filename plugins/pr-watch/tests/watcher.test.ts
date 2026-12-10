@@ -1469,3 +1469,21 @@ test('a limit of 0 asks about no team', async () => {
   await flush()
   expect(teamCalls(run)).toEqual([])
 })
+
+test('a sleep in the middle of a search counts as time not watched', async () => {
+  let sleep = false
+  const { kv, clock, w } = world({ search: async () => {
+    if (sleep) {
+      sleep = false
+      await clock.advance(120 * MIN)
+    }
+    return open(1)
+  } })
+  await w.start()
+  await flush()
+  expect(stateOf(kv).prs[KEY7.replace('#7', '#1')]!.readAt).toBe(T0)
+  sleep = true
+  await minutes(clock, 5)
+  await flush()
+  expect(stateOf(kv).prs[KEY7.replace('#7', '#1')]!.readAt).toBeGreaterThanOrEqual(T0 + 125 * MIN)
+})

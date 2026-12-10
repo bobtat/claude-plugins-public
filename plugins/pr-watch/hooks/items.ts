@@ -117,7 +117,8 @@ function makeItems(pr: PrKey, old: Item[], now: number) {
 }
 
 function commentItems(
-  snap: PrSnapshot, rec: PrRecord | undefined, acting: string[], fresh: boolean, old: Item[], me: string, cfg: Config, now: number,
+  snap: PrSnapshot, rec: PrRecord | undefined, acting: string[], fresh: boolean, old: Item[], dismissed: Record<string, number>,
+  me: string, cfg: Config, now: number,
   add: (kind: ItemKind, anchor: string, reason: string, commentIds: string[], hold?: Hold) => void,
 ): { seen: string; atStart: string; resolved: Record<string, string>; moved: ItemKind[] } {
   const ix = indexOf(snap, rec, me)
@@ -156,12 +157,13 @@ function commentItems(
   // While nothing was watching, the person may have answered or pushed a fix themselves.
   const gap = rec === undefined ? 0 : now - rec.readAt
   const away = gap > Math.max(AWAY_AT_LEAST, 3 * cfg.pollMinutes * MINUTE)
-  const holdFor = (joining: CommentRef[]): Hold | undefined => {
-    if (!away || joining.length === 0) return undefined
-    if (gap > CATCH_UP) return 'stopped-long'
-    const moved = rec !== undefined && rec.headSha !== snap.headSha
-    const first = joining.reduce((a, c) => (c.at < a ? c.at : a), joining[0]!.at)
-    return moved || snap.comments.some((c) => sameLogin(c.author, me) && c.at > first) ? 'maybe-handled' : undefined
+  const holdFor = (joining: CommentRef[], listed: boolean): Hold | undefined => {
+    if (!away || rec === undefined) return undefined
+    if (joining.length > 0 && gap > CATCH_UP) return 'stopped-long'
+    // A comment listed already could be answered by anything I wrote since the last read.
+    const since = Math.min(listed ? rec.readAt : Infinity, ...joining.map((c) => Date.parse(c.at)))
+    const commented = snap.comments.some((c) => sameLogin(c.author, me) && Date.parse(c.at) > since)
+    return rec.headSha !== snap.headSha || commented ? 'maybe-handled' : undefined
   }
 
   const trusted = new Set(others.filter((c) => isTrusted(acting, c.author, cfg)))
@@ -175,7 +177,13 @@ function commentItems(
   }
 
   const byId = new Map(snap.comments.map((c) => [c.id, c]))
-  // A comment whose author changed trust since the last poll moves to the other item.
+  // A comment whose author changed trust since the last poll moves to the other item,
+  // unless the person dismissed it.
+  for (const kind of ['feedback', 'untrusted-comment'] as const) {
+    const item = byKind.get(kind)
+    if (!item || !(item.id in dismissed)) continue
+    for (const c of others) if (item.commentIds.includes(c.id) && trusted.has(c) !== (kind === 'feedback')) atStart.add(c)
+  }
   const before = new Set([...(byKind.get('feedback')?.commentIds ?? []), ...(byKind.get('untrusted-comment')?.commentIds ?? [])])
   const moved: ItemKind[] = []
   const carry = (kind: ItemKind, from: CommentRef[], added: CommentRef[], carried = before) => {
@@ -192,11 +200,14 @@ function commentItems(
     const ids = from.filter((c) => joined.has(c) || carried.has(c.id) || (olderThan !== null && c.at < olderThan && !isNew(c)))
     if (ids.length === 0) return
     // An item keeps its id until a comment joins it, so answering part of it never re-raises it.
-    const anchor = added.length > 0 ? newest(added).id : prevItem?.anchor ?? newest(ids).id
-    const isMove = added.length === 0 && !prevItem
-    if (isMove) moved.push(kind)
-    const source = isMove ? byKind.get(kind === 'feedback' ? 'untrusted-comment' : 'feedback') : prevItem
-    add(kind, anchor, commentsReason(ids), newestIds(ids), source?.hold ?? holdFor(added))
+    const own = new Set(prevItem?.commentIds)
+    const other = kind === 'pending-at-start' ? undefined : byKind.get(kind === 'feedback' ? 'untrusted-comment' : 'feedback')
+    const arrived = ids.filter((c) => !joined.has(c) && !own.has(c.id) && other?.commentIds.includes(c.id))
+    const isReplaced = arrived.length > 0 && (!prevItem || prevItem.id in dismissed)
+    const anchor = added.length > 0 ? newest(added).id : isReplaced ? newest(arrived).id : prevItem?.anchor ?? newest(ids).id
+    if (added.length === 0 && isReplaced) moved.push(kind)
+    const hold = prevItem?.hold ?? (arrived.length > 0 ? other?.hold : undefined)
+    add(kind, anchor, commentsReason(ids), newestIds(ids), hold ?? (kind === 'pending-at-start' ? undefined : holdFor(added, ids.length > added.length)))
   }
   const openTrusted = open.filter((c) => trusted.has(c) && !atStart.has(c))
   const openOthers = open.filter((c) => !trusted.has(c) && !atStart.has(c))
@@ -222,7 +233,7 @@ function openPr(
   const live = old.filter((i) => i.kind !== 'merged' && i.kind !== 'closed')
   const { out, add } = makeItems(snap.key, live, now)
   const acting = actingOf(rec, snap, learned, me)
-  const { seen, atStart, resolved, moved } = commentItems(snap, rec, acting, fresh, live, me, cfg, now, add)
+  const { seen, atStart, resolved, moved } = commentItems(snap, rec, acting, fresh, live, prev.dismissed, me, cfg, now, add)
 
   const sha = snap.headSha
   const keepSameHead = (kind: ItemKind) => {

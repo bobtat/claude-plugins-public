@@ -790,3 +790,52 @@ test('a hold moves with comments whose author becomes trusted', () => {
 test('after a gap the quiet window does not delay feedback', () => {
   expect(awayPoll({ headSha: 'bbb222', comments: [comment('c1', 'alice', 1)] })!.hold).toBe('maybe-handled')
 })
+
+const dismissKind = (s: WatchState, kind: string): WatchState =>
+  applyDismiss(s, { kind: 'dismiss', pr: KEY, itemIds: itemsOf(s).filter((i) => i.kind === kind).map((i) => i.id), at: T0 }, T0)
+const A1 = comment('a1', 'alice', 50)
+const B1 = comment('b1', 'bob', 30)
+const bobLearned = { learned: { [KEY]: ['bob'] } }
+
+test('a dismissed comment stays away when its author becomes trusted', () => {
+  const gone = dismissKind(poll(primed(), [snapshot({ comments: [B1] })]).state, 'untrusted-comment')
+  // The second is a record stored by 0.1.1, which did not know code owners.
+  for (const from of [gone, { ...gone, prs: { [KEY]: { ...gone.prs[KEY]!, atStart: null, acting: [] } } }]) {
+    const s2 = poll(readAgo(from, MIN), [snapshot({ comments: [B1] })], bobLearned)
+    expect(itemsOf(s2.state)).toEqual([])
+    expect(s2.raised).toEqual([])
+    const s3 = poll(s2.state, [snapshot({ comments: [B1, comment('b2', 'bob', 20)] })])
+    expect(itemsOf(s3.state).map((i) => [i.kind, i.commentIds])).toEqual([['feedback', ['b2']]])
+  }
+})
+
+test('a dismissed comment does not join feedback that is already up', () => {
+  const s1 = poll(primed(trusted), [snapshot({ ...trusted, comments: [A1, B1] })]).state
+  const s2 = poll(dismissKind(s1, 'untrusted-comment'), [snapshot({ ...trusted, comments: [A1, B1] })], bobLearned).state
+  expect(itemsOf(s2).map((i) => [i.kind, i.commentIds])).toEqual([['feedback', ['a1']]])
+})
+
+test('a hold joins the feedback its comments move into', () => {
+  const s1 = poll(primed(trusted), [snapshot({ ...trusted, comments: [A1] })]).state
+  const s2 = poll(readAgo(s1, 3 * DAY + MIN), [snapshot({ ...trusted, comments: [A1, B1] })]).state
+  expect(itemsOf(s2).map((i) => [i.kind, i.hold])).toEqual([['feedback', undefined], ['untrusted-comment', 'stopped-long']])
+  const s3 = poll(s2, [snapshot({ ...trusted, comments: [A1, B1] })], bobLearned).state
+  expect(itemsOf(s3).map((i) => [i.kind, i.commentIds, i.hold])).toEqual([['feedback', ['a1', 'b1'], 'stopped-long']])
+})
+
+test('a live comment that moves into dismissed feedback stays listed', () => {
+  const s1 = dismissKind(poll(primed(trusted), [snapshot({ ...trusted, comments: [A1] })]).state, 'feedback')
+  const s2 = poll(s1, [snapshot({ ...trusted, comments: [A1, B1] })]).state
+  const s3 = poll(s2, [snapshot({ ...trusted, comments: [A1, B1] })], bobLearned)
+  expect(itemsOf(s3.state).filter((i) => !(i.id in s3.state.dismissed)).map((i) => [i.kind, i.commentIds])).toEqual([['feedback', ['a1', 'b1']]])
+  expect(s3.raised).toEqual([])
+})
+
+test('after a gap, feedback listed before it is maybe-handled when I pushed or commented', () => {
+  const s1 = readAgo(poll(primed(trusted), [snapshot({ ...trusted, comments: [A1] })]).state, HOURS2)
+  const holdAfter = (over: Partial<PrSnapshot>) => itemsOf(poll(s1, [snapshot({ ...trusted, comments: [A1], ...over })]).state, 'feedback')[0]!.hold
+  expect(holdAfter({ headSha: 'bbb222' })).toBe('maybe-handled')
+  expect(holdAfter({ comments: [A1, comment('m1', 'me', 10, { threadId: 't9' })] })).toBe('maybe-handled')
+  expect(holdAfter({ comments: [A1, comment('m1', 'me', 130, { threadId: 't9' })] })).toBeUndefined()
+  expect(holdAfter({})).toBeUndefined()
+})
