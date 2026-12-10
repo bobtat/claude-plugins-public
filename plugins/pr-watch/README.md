@@ -43,10 +43,11 @@ Then:
 | Where | What |
 |---|---|
 | Status line | `PR watch: 2 need you · 5 waiting`, with extra parts when something is wrong (see below) |
-| Panel | A "Needs you" list, with each PR's category (feedback, untrusted comment, changes requested, conflict, checks failed, ready to merge, merged, closed, pending feedback) and its age, then "Waiting on reviewers". Each row has a link and an Open button. A PR you merge yourself leaves the list without a notification |
+| Panel | A "Needs you" list, with each PR's category (feedback, untrusted comment, changes requested, conflict, checks failed, ready to merge, merged, closed, pending feedback) and its age, then "Waiting on reviewers", then "Quiet": PRs already approved or with changes requested, with nothing left that needs you. Each row has a link and an Open button. A PR you merge yourself leaves the list without a notification |
 | Notifications | One per newly raised item, naming the PR and the category, for example `acme/api#7 needs you: checks failed`. Never a title or comment text. When many arrive at once, one summary, `3 PRs need you` |
 
-Status line parts after the counts:
+Status line parts after the counts. If more than one host has an error, only the first host's, in
+alphabetical order, is shown:
 
 | Text | Meaning |
 |---|---|
