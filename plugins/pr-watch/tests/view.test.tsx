@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { memoryKv, desk, item, lock, MIN, PANE, record, startSession, storeOver, T0, watchState } from './support'
 import { linkFor, openerArgv, safeLine, statusText, visible } from '../hooks/view'
-import type { Health, HostError, HostErrorKind } from '../hooks/types'
+import type { Health, HostError, HostErrorKind, Item, ItemKind } from '../hooks/types'
 
 const HOSTS = ['github.com', 'ghe.example.test']
 const NO_HEALTH: Health = { saveFailedAt: null, notifyFailing: false, tookOver: false, pollFailing: null }
@@ -359,7 +359,7 @@ test('the panel groups PRs and marks a partial read', async ($, on) => {
   expect(at('Waiting on reviewers')).toBeLessThan(at('acme/api #8'))
   expect(at('acme/api #8')).toBeLessThan(at('Quiet'))
   expect(at('Quiet')).toBeLessThan(at('octo-org/web #9'))
-  expect(texts.some((t) => t.includes('feedback, conflict') && t.includes('30m'))).toBe(true)
+  expect(texts.some((t) => t.includes('feedback [auto], conflict [auto]') && t.includes('30m'))).toBe(true)
   expect(texts.some((t) => t.includes('(partial)'))).toBe(true)
   await ui.unmount()
 })
@@ -403,4 +403,52 @@ test('a failing poll names its stage', () => {
   expect(statusText(watchState([]), at, { ...NO_HEALTH, pollFailing: 'polling' }, T0, 5)).toBe('PR watch: poll failed while polling')
   expect(statusText(watchState([]), at, { ...NO_HEALTH, pollFailing: 'polling', tookOver: true }, T0, 5))
     .toBe('PR watch: another session took over')
+})
+
+const NOTE = '[auto]: a later version will handle this itself. Nothing is changed or posted yet.'
+async function panelTexts($: Parameters<typeof startSession>[0], on: Parameters<typeof storeOver>[0], items: Item[]): Promise<string[]> {
+  mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  kv.seed('state', watchState([record()], items))
+  kv.seed('lock', fresh)
+  storeOver(on, kv)
+  desk(on)
+  await startSession($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const texts = (await ui.findAll({ type: 'Text' })).map((t) => t.text)
+  await ui.unmount()
+  return texts
+}
+
+test('an auto item is marked and explained', async ($, on) => {
+  const texts = await panelTexts($, on, [item(K7)])
+  expect(texts.some((t) => t.includes('· feedback [auto] ·'))).toBe(true)
+  expect(texts[texts.length - 1]).toBe(NOTE)
+})
+
+test('a reason is shown in brackets, and with no auto item there is no explanation', async ($, on) => {
+  const texts = await panelTexts($, on, [item(K7, 'feedback', { hold: 'maybe-handled' })])
+  expect(texts.some((t) => t.includes('· feedback (possibly handled by you) ·'))).toBe(true)
+  expect(texts).not.toContain(NOTE)
+})
+
+test('rebaseApproved off keeps a conflict on an approved PR for the person', { options: { rebaseApproved: false } }, async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  kv.seed('state', watchState([record({ decision: 'APPROVED' })], [item(K7, 'conflict')]))
+  kv.seed('lock', fresh)
+  storeOver(on, kv)
+  desk(on)
+  await startSession($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.findAll({ type: 'Text' })).some((t) => t.text.includes('conflict (approved)'))).toBe(true)
+  await ui.unmount()
+})
+
+test('a row with every kind of item stays one line', async ($, on) => {
+  const kinds: ItemKind[] = ['feedback', 'untrusted-comment', 'changes-requested', 'conflict', 'checks-failed', 'ready-to-merge', 'pending-at-start']
+  const texts = await panelTexts($, on, kinds.map((k) => item(K7, k)))
+  const row = texts.find((t) => t.includes('feedback [auto]'))!
+  expect(row.length).toBeLessThanOrEqual(75)
+  expect(row).toContain('…')
 })

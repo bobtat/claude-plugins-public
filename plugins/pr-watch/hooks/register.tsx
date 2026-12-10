@@ -208,6 +208,6 @@ export const register: Register = (on, options) => {
     const onOpen = (url: string) => {
       if (current) void openUrl(current.run, current.platform, url)
     }
-    return Panel($.ui.resolve(e), { view, now, hosts: cfg.hosts, columns: e.props.bodyColumns, onOpen })
+    return Panel($.ui.resolve(e), { view, now, hosts: cfg.hosts, columns: e.props.bodyColumns, rebaseApproved: cfg.rebaseApproved, onOpen })
   })
 }
