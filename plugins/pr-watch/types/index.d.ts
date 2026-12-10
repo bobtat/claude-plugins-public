@@ -65,7 +65,9 @@ export interface WatchState {
 }
 export interface Lock { holder: string; generation: number; sessionId: string; machine: string; startedAt: number; heartbeat: number; released: boolean }   // never deleted, so the generation only grows
 export type Request = { kind: 'dismiss'; pr: PrKey; itemIds: string[]; at: number }
-export interface Health { saveFailedAt: number | null; notifyFailing: boolean; tookOver: boolean }
+export type PollStage = 'reading state' | 'reading requests' | 'polling' | 'saving' | 'notifying'
+// pollFailing: where the last poll threw, or null
+export interface Health { saveFailedAt: number | null; notifyFailing: boolean; tookOver: boolean; pollFailing: PollStage | null }
 
 // What the view timer last read, for the panel. `health` is the watcher
 // session's own; null in every other session.
