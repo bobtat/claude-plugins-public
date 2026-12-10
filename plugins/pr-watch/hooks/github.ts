@@ -87,7 +87,8 @@ function who(author: unknown): { login: string; isBot: boolean } {
 function mentions(body: string): string[] {
   if (/^[ \t]*>/m.test(body)) return ['*quote*']
   const found = new Set<string>()
-  for (const m of body.matchAll(/(?<![A-Za-z0-9])@([A-Za-z0-9-]+)/g)) found.add(m[1]!.toLowerCase())
+  // A login never ends in `_` or `-`, so markdown around a mention (`_@bob_`) is not part of it.
+  for (const m of body.matchAll(/(?<![A-Za-z0-9])@([A-Za-z0-9_-]+)/g)) found.add(m[1]!.replace(/[_-]+$/, '').toLowerCase())
   return [...found]
 }
 

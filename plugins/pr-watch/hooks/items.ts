@@ -91,7 +91,7 @@ export function answered(c: CommentRef, snap: PrSnapshot, rec: PrRecord | undefi
 
 // Logins are filtered to login characters so a reason can never carry GitHub text.
 function commentsReason(cs: CommentRef[]): string {
-  const names = [...new Set(cs.map((c) => c.author.toLowerCase().replace(/[^a-z0-9-]/g, '') || 'someone'))].sort()
+  const names = [...new Set(cs.map((c) => c.author.toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'someone'))].sort()
   const more = names.length > LOGINS_SHOWN ? ` and ${names.length - LOGINS_SHOWN} more` : ''
   return `${cs.length} comment${cs.length === 1 ? '' : 's'} from ${names.slice(0, LOGINS_SHOWN).join(', ')}${more}`
 }

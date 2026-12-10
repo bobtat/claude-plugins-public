@@ -506,6 +506,11 @@ test('reason never contains comment text or titles', () => {
   expect(first.items.find((i) => i.kind === 'pending-at-start')!.reason).toBe('6 comments from alice, bob, carol and 3 more')
 })
 
+test('a reason keeps an underscore in a login', () => {
+  const s = poll(emptyState(), [snapshot({ comments: [comment('j1', 'jane_acme', 5)] })]).state
+  expect(s.items.find((i) => i.kind === 'pending-at-start')!.reason).toContain('jane_acme')
+})
+
 test('nextState leaves prev untouched', () => {
   const prev = deepFreeze(poll(primed(trusted), [snapshot({ ...trusted, comments: [comment('a1', 'alice', 30), comment('b1', 'bob', 20, { threadId: 't1', isResolved: true })] })]).state)
   const before = JSON.stringify(prev)

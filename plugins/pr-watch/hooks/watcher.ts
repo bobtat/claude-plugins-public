@@ -33,7 +33,8 @@ const MAX_BACKOFF_MS = 30 * 60_000
 const LOOKUPS_PER_POLL = 10
 const LOOKUP_EVERY_MS = 60 * 60_000
 const SUMMARY_OVER = 3
-const LOGIN = /^[A-Za-z0-9-]{1,39}$/
+// Enterprise managed users carry an underscore and a short code.
+const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/
 
 const newMutex = (): Mutex => ({ chain: Promise.resolve(), ticking: false })
 const healthy = (): Health => ({ saveFailedAt: null, notifyFailing: false, tookOver: false })

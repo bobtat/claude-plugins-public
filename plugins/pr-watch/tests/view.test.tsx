@@ -214,6 +214,8 @@ test('linkFor allows only https URLs on configured hosts', () => {
 
 test('linkFor allows only a pull request path, with no shell or opener metacharacters', () => {
   expect(linkFor('https://github.com/octo-org/web.site_2/pull/12', HOSTS)).toBe('https://github.com/octo-org/web.site_2/pull/12')
+  expect(linkFor('https://github.com/jane_acme/api/pull/3', HOSTS)).toBe('https://github.com/jane_acme/api/pull/3')
+  expect(linkFor('https://github.com/_acme/api/pull/3', HOSTS)).toBeNull()
   // rundll32, explorer, wslview and xdg-open each read some of these.
   for (const c of ['"', "'", '`', '$', '(', ')', ';', '&', '|', ',', '%', '<', '>', '!', '*', '^', '~', '{', '}', '[', ']']) {
     expect(linkFor(`https://github.com/acme/api/pull/7${c}`, HOSTS)).toBeNull()

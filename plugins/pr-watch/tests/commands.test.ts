@@ -217,6 +217,13 @@ test('setup falls back when the login answer is not a login', async () => {
   expect(run.calls.some((a) => a.includes('graphql'))).toBe(false)
 })
 
+test('setup searches for an enterprise managed login with an underscore', async () => {
+  const emu = (argv: string[]) => (argv[2] === 'user' ? { stdout: 'me_acme\n' } : gh(argv))
+  const { ctx, run } = world({ answer: emu })
+  expect(await runCommand('setup', ctx)).not.toContain('(from the last poll)')
+  expect(run.calls.some((a) => a.some((x) => x.endsWith('author:me_acme')))).toBe(true)
+})
+
 test('setup trusts gh\'s exit code when its wording is unfamiliar', async () => {
   const { ctx } = world({ answer: (argv) => (argv[1] === 'auth' ? { stdout: 'all good\n' } : gh(argv)) })
   expect(await runCommand('setup', ctx)).toContain('github.com: logged in\n')
