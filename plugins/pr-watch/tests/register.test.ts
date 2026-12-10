@@ -167,7 +167,7 @@ test('register: session.end for clear keeps the lock; for exit releases it', asy
 function holderWrites(on: Parameters<typeof storeOver>[0]) {
   const writes: string[] = []
   let wiped = false
-  on('state.get', async (_$, e, next) => (e.key === 'holder' && wiped ? { value: { version: 0 } } : next(e)))
+  on('state.get', async (_$, e, next) => (e.key === 'holder' && wiped ? { value: { value: undefined, version: 0 } } : next(e)))
   on('state.set', async (_$, e, next) => {
     if (e.key !== 'holder') return next(e)
     const value = (e.value as { value: string }).value
