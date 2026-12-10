@@ -381,6 +381,28 @@ test('classifyGhError names each kind', () => {
   expect(classifyGhError(1, 'SSO required', bad)).toBe('partial')
 })
 
+// The shape github.com answered for a misspelt field: exit 1, errors JSON on stdout, no data.
+const REFUSED_QUERY = JSON.stringify({
+  errors: [{
+    path: ['query', 'viewer', 'loginn'],
+    extensions: { code: 'undefinedField', typeName: 'User', fieldName: 'loginn' },
+    locations: [{ line: 1, column: 18 }],
+    message: "Field 'loginn' doesn't exist on type 'User'",
+  }],
+})
+
+test('classifyGhError calls a query GitHub refused a bad answer, not a network failure', () => {
+  expect(classifyGhError(1, "gh: Field 'loginn' doesn't exist on type 'User'", null, REFUSED_QUERY)).toBe('bad-answer')
+  expect(classifyGhError(1, 'gh: something', null, JSON.stringify({ data: null, errors: [{ message: 'x' }] }))).toBe('bad-answer')
+  expect(classifyGhError(1, 'gh: something', null, JSON.stringify({ errors: [{ type: 'RATE_LIMITED', message: 'x' }] }))).toBe('rate-limit')
+  // Wording in stderr still decides first.
+  expect(classifyGhError(1, 'gh: API rate limit exceeded (HTTP 403)', null, REFUSED_QUERY)).toBe('rate-limit')
+  // No errors JSON on stdout keeps the old answers.
+  expect(classifyGhError(1, 'connection reset by peer', null, '')).toBe('network')
+  expect(classifyGhError(1, 'connection reset by peer', null, '{"errors":[]}')).toBe('network')
+  expect(classifyGhError(1, 'connection reset by peer', null, '<html>')).toBe('network')
+})
+
 test('classifyGhError is partial from parsed errors with no SSO wording in stderr', () => {
   const stdout = JSON.stringify({
     data: { search: { issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } },

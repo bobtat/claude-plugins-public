@@ -446,7 +446,7 @@ export class Watcher {
       }
       const parsed = parseSearch(host, me, out.stdout)
       if (out.exitCode !== 0 || parsed === null) {
-        const kind = classifyGhError(out.exitCode, out.stderr, parsed)
+        const kind = classifyGhError(out.exitCode, out.stderr, parsed, out.stdout)
         if (kind !== 'partial') return this.failed(s, host, kind, `exit ${out.exitCode}`, now)
         if (parsed === null) return this.failed(s, host, kind, partialDetail(parsed), now)
         partial = parsed
@@ -500,6 +500,6 @@ export class Watcher {
       return null
     }
     if (out.exitCode === 0) return parsePrState(out.stdout, me)
-    return classifyGhError(out.exitCode, out.stderr, null) === 'rate-limit' ? { detail: `exit ${out.exitCode}` } : null
+    return classifyGhError(out.exitCode, out.stderr, null, out.stdout) === 'rate-limit' ? { detail: `exit ${out.exitCode}` } : null
   }
 }

@@ -710,6 +710,14 @@ test('a PR I merged myself is dropped without a notification; one merged by othe
   expect(itemsSent(notify.sent).map((i) => `${i.kind} ${i.pr}`)).toEqual([`merged ${KEY8}`])
 })
 
+test('a search GitHub refuses as a query is a bad answer, not an unreachable host', async () => {
+  const refused = JSON.stringify({ errors: [{ extensions: { code: 'undefinedField' }, message: "Field 'x' doesn't exist on type 'PullRequest'" }] })
+  const { kv, w } = world({ search: () => ({ exitCode: 1, stdout: refused, stderr: "gh: Field 'x' doesn't exist on type 'PullRequest'" }) })
+  await w.start()
+  await flush()
+  expect(stateOf(kv).errors['github.com']?.kind).toBe('bad-answer')
+})
+
 test('a partial answer is used and reported', async () => {
   const { kv, w } = world({
     search: () => ({

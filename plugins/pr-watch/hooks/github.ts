@@ -224,11 +224,22 @@ export function parsePrState(stdout: string, me: string): Lookup | null {
   return state === 'OPEN' || state === 'CLOSED' ? state : null
 }
 
-export function classifyGhError(exitCode: number, stderr: string, parsed: SearchResult | null): HostErrorKind {
+// GraphQL errors with no data: GitHub was reached and refused the query, e.g. a field an
+// older Enterprise server lacks. Null when stdout is not that.
+function refusedQuery(stdout: string): Json[] | null {
+  const root = parseJson(stdout)
+  if (!isObject(root) || !Array.isArray(root.errors) || root.errors.length === 0 || isObject(root.data)) return null
+  return root.errors.filter(isObject)
+}
+
+export function classifyGhError(exitCode: number, stderr: string, parsed: SearchResult | null, stdout = ''): HostErrorKind {
   if (parsed && parsed.errors.length > 0) return 'partial'
   if (/\b(SAML|SSO)\b/i.test(stderr)) return 'partial'
   if (/gh auth login|\bHTTP 401\b|\bauthentication\b/i.test(stderr)) return 'auth'
   if (/\brate limit|\bHTTP 429\b|\bsecondary rate/i.test(stderr)) return 'rate-limit'
+  const refused = refusedQuery(stdout)
+  if (refused?.some((e) => e.type === 'RATE_LIMITED')) return 'rate-limit'
+  if (refused !== null) return 'bad-answer'
   if (exitCode === 0 && parsed === null) return 'bad-answer'
   return 'network'
 }
