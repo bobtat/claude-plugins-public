@@ -3,10 +3,12 @@ import type { Elements, RenderSurface } from 'claude-code'
 import type { Run } from './deps'
 import { isStale } from './store'
 import type { Health, HostError, Item, ItemKind, Lock, PrKey, PrRecord, PrWatchView, WatchState } from './types'
+import { verdict } from './verdict'
 
 const MIN = 60_000
 const STATUS_COLUMNS = 80
 const TITLE_COLUMNS = 60
+const LABEL_COLUMNS = 60
 const OPEN_TIMEOUT_MS = 10_000
 
 const LINE_BREAKS = /[\t\n\v\f\r\u2028\u2029]/g
@@ -183,9 +185,18 @@ function age(ms: number): string {
   return `${Math.floor(m / (24 * 60))}d`
 }
 
+const AUTO_NOTE = '[auto]: a later version will handle this itself. Nothing is changed or posted yet.'
+
+function label(item: Item, rec: PrRecord, ofPr: Item[], rebaseApproved: boolean): string {
+  const v = verdict(item, rec, ofPr, rebaseApproved)
+  const why = v.auto ? ' [auto]' : v.why !== '' ? ` (${v.why})` : ''
+  return category(item.kind) + why
+}
+
 type Els = Pick<Elements[RenderSurface], 'Box' | 'Text' | 'Button' | 'Link'>
 export interface PanelProps {
   view: PrWatchView; now: number; hosts: string[]; columns: number
+  rebaseApproved: boolean
   onOpen: (url: string) => void
 }
 
@@ -216,8 +227,11 @@ export function Panel(el: Els, p: PanelProps) {
       {rows}
     </Box>
   )
-  const needs = g.needs.map(({ rec, items }) =>
-    row(rec, [...new Set(items.map((i) => category(i.kind)))].join(', '), oldest(items)))
+  const isAuto = g.needs.some(({ rec, items }) => items.some((i) => verdict(i, rec, items, p.rebaseApproved).auto))
+  const needs = g.needs.map(({ rec, items }) => {
+    const labels = new Set(items.map((i) => label(i, rec, items, p.rebaseApproved)))
+    return row(rec, safeLine([...labels].join(', '), LABEL_COLUMNS), oldest(items))
+  })
   const waiting = g.waiting.map((rec) => row(rec, 'awaiting review', rec.firstSeen))
   const quiet = g.quiet.map((rec) => row(rec, rec.decision === 'APPROVED' ? 'approved' : 'changes requested', rec.firstSeen))
 
@@ -226,6 +240,7 @@ export function Panel(el: Els, p: PanelProps) {
       {section('Needs you', needs)}
       {section('Waiting on reviewers', waiting)}
       {section('Quiet', quiet)}
+      {isAuto && <Text dimColor>{AUTO_NOTE}</Text>}
     </Box>
   )
 }
