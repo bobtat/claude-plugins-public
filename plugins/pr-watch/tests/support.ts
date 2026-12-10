@@ -211,6 +211,7 @@ export function record(over: Partial<PrRecord> = {}): PrRecord {
     isDraft: false, state: 'OPEN', headSha: 'aaa111',
     mergeable: 'MERGEABLE', decision: null, checks: 'SUCCESS',
     seen: '', resolved: {}, isTruncated: false, firstSeen: T0 - DAY, closedAt: null, lookupFailedSince: null,
+    acting: [], atStart: '', readAt: T0,
     ...over,
   }
 }
@@ -222,7 +223,7 @@ export function item(pr: PrKey, kind: ItemKind = 'feedback', over: Partial<Item>
 
 export function watchState(records: PrRecord[], items: Item[] = [], over: Partial<WatchState> = {}): WatchState {
   return {
-    version: 1, started: { 'github.com': true }, login: { 'github.com': 'me' },
+    version: 2, started: { 'github.com': true }, login: { 'github.com': 'me' },
     prs: Object.fromEntries(records.map((r) => [r.key, r])), items, dismissed: {}, notified: {},
     errors: {}, backoff: {}, watchedOf: {}, lastPoll: T0, ...over,
   }

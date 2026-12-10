@@ -7,7 +7,7 @@ import {
   pendingRequests, readLock, readState, releaseLock, STALE_MS, STATE_KEY, takeLock, writeState,
 } from '../hooks/store'
 import type { Lock, Request } from '../hooks/types'
-import { DAY, memoryKv, MIN, T0 } from './support'
+import { DAY, item, memoryKv, MIN, record, T0, watchState } from './support'
 
 const A = { holder: 'tok-a', sessionId: 's-a', machine: 'm1' }
 const B = { holder: 'tok-b', sessionId: 's-b', machine: 'm2' }
@@ -43,7 +43,7 @@ test('readState and peekState tolerate foreign shapes', async () => {
   const kv = memoryKv()
   expect((await readState(kv)).state).toEqual(emptyState())
   expect((await readState(kv)).version).toBe(0)
-  for (const bad of [null, 'x', 7, [], { version: 2 }, { ...emptyState(), prs: 'nope' }, { ...emptyState(), items: {} }, { ...emptyState(), lastPoll: 'x' }]) {
+  for (const bad of [null, 'x', 7, [], { version: 2 }, { version: 3 }, { ...emptyState(), prs: 'nope' }, { ...emptyState(), items: {} }, { ...emptyState(), lastPoll: 'x' }]) {
     kv.seed(STATE_KEY, bad)
     expect((await readState(kv)).state).toEqual(emptyState())
     expect(await peekState(kv)).toEqual(emptyState())
@@ -283,12 +283,12 @@ test('a request of a kind this version does not know is left for the version tha
 
 test('readState and peekStateOf say when the state is from a newer version', async () => {
   const kv = memoryKv()
-  kv.seed(STATE_KEY, { ...emptyState(), version: 2, prs: { x: 1 } })
+  kv.seed(STATE_KEY, { ...emptyState(), version: 3, prs: { x: 1 } })
   const read = await readState(kv)
   expect(read.newer).toBe(true)
   expect(read.state).toEqual(emptyState())
   expect(await peekStateOf(kv)).toEqual({ state: emptyState(), newer: true })
-  for (const other of [emptyState(), { version: 0 }, { version: '2' }, 'x', null]) {
+  for (const other of [emptyState(), { version: 0 }, { version: 1 }, { version: 2 }, { version: '3' }, 'x', null]) {
     kv.seed(STATE_KEY, other)
     expect((await readState(kv)).newer).toBe(false)
     expect((await peekStateOf(kv)).newer).toBe(false)
@@ -318,4 +318,74 @@ test('pendingRequests returns what it gathered when the store throws', async () 
   const partial: Kv = { ...kv, get: async (k) => { if (n++ > 0) throw new Error('boom'); return kv.get(k) } }
   await addRequest(kv, dismiss({ pr: 'github.com/acme/api#9', at: T0 + 1 }))
   expect((await pendingRequests(partial, T0 + 2)).length).toBe(1)
+})
+
+const K7 = 'github.com/acme/api#7'
+const K8 = 'github.com/acme/api#8'
+
+// A state as pr-watch 0.1.1 stored it.
+function version1() {
+  const { acting: _a, atStart: _s, readAt: _r, ...rec } = record({ seen: '0123abcd', resolved: { t1: 'ffff0000' } })
+  const feedback = item(K7, 'feedback', { commentIds: ['c1'] })
+  return {
+    ...watchState([], [feedback]), version: 1, prs: { [K7]: rec }, lastPoll: T0 - MIN,
+    dismissed: { [`conflict:${K7}:aaa111`]: T0 - DAY }, notified: { [feedback.id]: T0 - DAY },
+    errors: { 'github.com': { kind: 'network', detail: 'exit 1', since: T0 } },
+    backoff: { 'github.com': { until: T0, intervalMs: 5 } }, watchedOf: { 'github.com': { shown: 1, total: 1 } },
+  }
+}
+
+test('a version 1 state keeps its records, items, dismissals and notified ids', async () => {
+  const kv = memoryKv()
+  const old = version1()
+  kv.seed(STATE_KEY, old)
+  const { state, newer } = await readState(kv)
+  expect(newer).toBe(false)
+  expect(state).toEqual({
+    ...old, version: 2, prs: { [K7]: { ...old.prs[K7], acting: [], atStart: null, readAt: T0 - MIN } },
+  } as unknown as typeof state)
+  expect((await peekStateOf(kv)).state).toEqual(state)
+})
+
+test('one bad record is dropped and the others stay', async () => {
+  const kv = memoryKv()
+  const good = record()
+  const bad = {
+    a: null, b: 'x', c: { key: 1 }, d: record({ number: 9 }), [K8]: { ...record({ number: 8 }), resolved: { t: 1 } },
+    'github.com/acme/api#10': { ...record({ number: 10 }), seen: undefined },
+    'github.com/acme/api#11': { ...record({ number: 11 }), acting: 'alice' },
+  }
+  kv.seed(STATE_KEY, { ...watchState([good], [item(K7), item(K8)]), prs: { [K7]: good, ...bad } })
+  const { state } = await readState(kv)
+  expect(state.prs).toEqual({ [K7]: good })
+  expect(state.items).toEqual([item(K7)])
+})
+
+test('a bad item, error, backoff or dismissed entry is dropped alone', async () => {
+  const kv = memoryKv()
+  const good = item(K7)
+  kv.seed(STATE_KEY, {
+    ...watchState([record()]),
+    items: [good, null, 7, { ...good, commentIds: 'c1' }, { ...good, since: 'x' }, { ...good, hold: 5 }],
+    dismissed: { a: 1, b: 'x' }, notified: { a: 1, b: null }, login: { 'github.com': 'me', x: 1 }, started: { 'github.com': true, x: 'y' },
+    errors: { a: { kind: 'auth', detail: '', since: 1 }, b: { kind: 'auth' }, c: null },
+    backoff: { a: { until: 1, intervalMs: 2 }, b: { until: 'x' } },
+    watchedOf: { a: { shown: 1, total: 2 }, b: 3 },
+  })
+  const { state } = await readState(kv)
+  expect(state.items).toEqual([good])
+  expect(state.dismissed).toEqual({ a: 1 })
+  expect(state.notified).toEqual({ a: 1 })
+  expect(state.login).toEqual({ 'github.com': 'me' })
+  expect(state.started).toEqual({ 'github.com': true })
+  expect(state.errors).toEqual({ a: { kind: 'auth', detail: '', since: 1 } })
+  expect(state.backoff).toEqual({ a: { until: 1, intervalMs: 2 } })
+  expect(state.watchedOf).toEqual({ a: { shown: 1, total: 2 } })
+})
+
+test('an item of a kind a later version added survives', async () => {
+  const kv = memoryKv()
+  const later = { ...item(K7), kind: 'later-kind' }
+  kv.seed(STATE_KEY, { ...watchState([record()]), items: [later] })
+  expect((await readState(kv)).state.items).toEqual([later] as unknown as ReturnType<typeof item>[])
 })

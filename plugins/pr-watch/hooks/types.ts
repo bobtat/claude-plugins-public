@@ -1,5 +1,5 @@
 // The shared types live in the mod's contract, types/index.d.ts.
 export type {
-  Checks, CommentRef, Decision, Health, HostError, HostErrorKind, Item, ItemKind, Lock, Mergeable,
+  Checks, CommentRef, Decision, Health, Hold, HostError, HostErrorKind, Item, ItemKind, Lock, Mergeable,
   PollStage, PrKey, PrRecord, PrSnapshot, PrState, PrWatchView, Request, WatchState,
 } from '../types'

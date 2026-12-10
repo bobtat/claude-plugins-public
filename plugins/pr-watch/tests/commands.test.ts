@@ -128,7 +128,7 @@ test('status and dismiss leave out a host removed from the settings', async () =
 
 test('status says when the state is from a newer pr-watch', async () => {
   const { kv, ctx } = world()
-  kv.seed(STATE_KEY, { version: 2 })
+  kv.seed(STATE_KEY, { version: 3 })
   expect(await runCommand('status', ctx)).toBe('PR watch: state is from a newer pr-watch')
 })
 

@@ -38,20 +38,26 @@ export interface PrRecord {            // stored, compact
   firstSeen: number; closedAt: number | null
   lookupFailedSince: number | null     // a missing PR whose state lookup keeps failing
   lastLookupAt?: number                // when this PR's state was last looked up while the search did not return it
+  acting: string[]                     // lower-case logins Claude may act on, at most 50; only grows
+  atStart: string | null               // fingerprints, as `seen`, of comments open when the PR was first seen; null in a migrated record until its next poll
+  readAt: number                       // when the search last returned this PR
 }
 export type ItemKind =
   | 'feedback' | 'untrusted-comment' | 'changes-requested' | 'conflict'
   | 'checks-failed' | 'ready-to-merge' | 'merged' | 'closed' | 'pending-at-start'
+// Feedback found after the watcher had been away: the person may have dealt with it.
+export type Hold = 'maybe-handled' | 'stopped-long'
 export interface Item {
   id: string; pr: PrKey; kind: ItemKind
   reason: string                       // from kinds, counts and logins only
   anchor: string                       // head SHA, review id, or the newest comment id
   commentIds: string[]; since: number
+  hold?: Hold
 }
 export type HostErrorKind = 'gh-missing' | 'auth' | 'rate-limit' | 'network' | 'timeout' | 'partial' | 'bad-answer'
 export interface HostError { kind: HostErrorKind; detail: string; since: number }   // detail: org logins or a short code, never raw stderr
 export interface WatchState {
-  version: 1
+  version: 2
   started: Record<string, boolean>     // host → first successful poll done
   login: Record<string, string>
   prs: Record<PrKey, PrRecord>
