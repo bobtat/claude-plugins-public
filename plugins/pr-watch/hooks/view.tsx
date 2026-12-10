@@ -187,8 +187,8 @@ function age(ms: number): string {
 
 const AUTO_NOTE = '[auto]: a later version will handle this itself. Nothing is changed or posted yet.'
 
-function label(item: Item, rec: PrRecord, ofPr: Item[], rebaseApproved: boolean): string {
-  const v = verdict(item, rec, ofPr, rebaseApproved)
+function label(item: Item, rec: PrRecord, rebaseApproved: boolean): string {
+  const v = verdict(item, rec, rebaseApproved)
   const why = v.auto ? ' [auto]' : v.why !== '' ? ` (${v.why})` : ''
   return category(item.kind) + why
 }
@@ -227,9 +227,9 @@ export function Panel(el: Els, p: PanelProps) {
       {rows}
     </Box>
   )
-  const isAuto = g.needs.some(({ rec, items }) => items.some((i) => verdict(i, rec, items, p.rebaseApproved).auto))
+  const isAuto = g.needs.some(({ rec, items }) => items.some((i) => verdict(i, rec, p.rebaseApproved).auto))
   const needs = g.needs.map(({ rec, items }) => {
-    const labels = new Set(items.map((i) => label(i, rec, items, p.rebaseApproved)))
+    const labels = new Set(items.map((i) => label(i, rec, p.rebaseApproved)))
     return row(rec, safeLine([...labels].join(', '), LABEL_COLUMNS), oldest(items))
   })
   const waiting = g.waiting.map((rec) => row(rec, 'awaiting review', rec.firstSeen))

@@ -7,9 +7,9 @@ import { item, record, T0 } from './support'
 const K7 = 'github.com/acme/api#7'
 const AUTO = { auto: true }
 const no = (why = '') => ({ auto: false, why })
-const of = (kind: ItemKind, over: Partial<Item> = {}, rec: Partial<PrRecord> = {}, beside: Item[] = [], rebaseApproved = true) => {
+const of = (kind: ItemKind, over: Partial<Item> = {}, rec: Partial<PrRecord> = {}, rebaseApproved = true) => {
   const it = item(K7, kind, over)
-  return verdict(it, record(rec), [it, ...beside], rebaseApproved)
+  return verdict(it, record(rec), rebaseApproved)
 }
 
 test('feedback is automatic unless held or only partly read', () => {
@@ -20,18 +20,16 @@ test('feedback is automatic unless held or only partly read', () => {
   expect(of('feedback', {}, { isTruncated: true })).toEqual(no('not all comments were read'))
 })
 
-test('requested changes follow the feedback beside them', () => {
-  expect(of('changes-requested', {}, {}, [item(K7, 'feedback')])).toEqual(AUTO)
+test('requested changes are the person\'s, whoever asked for them', () => {
+  expect(of('changes-requested', {}, { decision: 'CHANGES_REQUESTED' })).toEqual(no())
   expect(of('changes-requested')).toEqual(no())
-  expect(of('changes-requested', {}, {}, [item(K7, 'feedback', { hold: 'maybe-handled' })])).toEqual(no())
-  expect(of('changes-requested', {}, {}, [item(K7, 'untrusted-comment')])).toEqual(no())
 })
 
 test('a conflict is automatic unless the PR is approved and rebaseApproved is off', () => {
   expect(of('conflict')).toEqual(AUTO)
   expect(of('conflict', {}, { decision: 'APPROVED' })).toEqual(AUTO)
-  expect(of('conflict', {}, {}, [], false)).toEqual(AUTO)
-  expect(of('conflict', {}, { decision: 'APPROVED' }, [], false)).toEqual(no('approved'))
+  expect(of('conflict', {}, {}, false)).toEqual(AUTO)
+  expect(of('conflict', {}, { decision: 'APPROVED' }, false)).toEqual(no('approved'))
 })
 
 test('failed checks are automatic', () => {
@@ -40,7 +38,7 @@ test('failed checks are automatic', () => {
 
 test('nothing on a closed PR is automatic', () => {
   for (const kind of ['feedback', 'conflict', 'checks-failed', 'changes-requested'] as const) {
-    expect(of(kind, {}, { closedAt: T0 }, [item(K7, 'feedback')])).toEqual(no())
+    expect(of(kind, {}, { closedAt: T0 })).toEqual(no())
   }
 })
 
