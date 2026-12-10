@@ -434,3 +434,53 @@ test('register: a start that fails leaves no watcher running', async ($, on) => 
   for (let i = 0; i < 200; i++) await Promise.resolve()
   expect(lockOf(kv)).toMatchObject({ generation: 3, heartbeat: T0 - 2 * MIN })
 })
+
+test('register: a reply run by a plugin is refused before any gh call', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  kv.seed(STATE_KEY, watchState([record()], []))
+  storeOver(on, kv)
+  const d = desk(on)
+  await startSession($)
+  const before = d.runs.length
+  const r = await $.command.run({
+    command: 'pr-watch', args: 'reply #7 post:x', origin: { kind: 'plugin', name: 'x' }, presentation: { isFullscreen: false, columns: 160 },
+  })
+  expect('text' in r && r.text).toBe('Replies can only be sent by typing the command in Claude Code.')
+  expect(d.runs.slice(before)).toEqual([])
+})
+
+test('register: a typed reply asks in the dialog, and an unanswered one posts nothing', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  kv.seed(STATE_KEY, watchState([record()], []))
+  storeOver(on, kv)
+  const d = desk(on, { run: (argv) => argv.includes('graphql')
+    ? { stdout: '{"data":{"repository":{"pullRequest":{"id":"PR_7","reviewThreads":{"nodes":[]}}}}}' } : undefined })
+  let asked: unknown = null
+  on('tool.call', { tool: 'AskUserQuestion' }, (_$, e) => {
+    asked = e.questions
+    return { deny: 'dismissed' }
+  })
+  await startSession($)
+  expect(await command($, 'reply #7 post:x')).toBe('Not posted.')
+  expect(JSON.stringify(asked)).toContain('Where should this go on acme/api#7?')
+  expect(d.runs.some((argv) => argv.includes('--input'))).toBe(false)
+})
+
+test('register: the place chosen in the dialog is where it goes', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  kv.seed(STATE_KEY, watchState([record()], []))
+  storeOver(on, kv)
+  const d = desk(on, { run: (argv) => argv.includes('--input')
+    ? { stdout: '{"data":{"addComment":{"commentEdge":{"node":{"url":"https://github.com/acme/api/pull/7#issuecomment-1"}}}}}' }
+    : argv.includes('graphql') ? { stdout: '{"data":{"repository":{"pullRequest":{"id":"PR_7","reviewThreads":{"nodes":[]}}}}}' } : undefined })
+  on('tool.call', { tool: 'AskUserQuestion' }, (_$, e) => {
+    const questions = [...e.questions]
+    return { result: { questions, answers: { [questions[0]!.question]: 'The conversation' } } }
+  })
+  await startSession($)
+  expect(await command($, 'reply #7 post:x')).toBe('Posted to acme/api#7: https://github.com/acme/api/pull/7#issuecomment-1')
+  expect(d.runs.filter((argv) => argv.includes('--input'))).toHaveLength(1)
+})

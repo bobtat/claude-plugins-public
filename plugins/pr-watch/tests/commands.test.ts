@@ -4,18 +4,19 @@ import { runCommand } from '../hooks/commands'
 import type { CommandContext } from '../hooks/commands'
 import { parseConfig } from '../hooks/config'
 import type { Notify, NotifyResult } from '../hooks/deps'
+import { POST_PREFIX } from '../hooks/outbox'
 import { LOCK_KEY, REQUEST_PREFIX, STATE_KEY } from '../hooks/store'
 import type { Request } from '../hooks/types'
 import { Watcher } from '../hooks/watcher'
 import { searchArgv } from '../hooks/github'
-import { fakeClock, fakeRun, isReadOnlyGh, item, lock, memoryKv, MIN, prNode, record, recordingNotify, searchPage, T0, watchState } from './support'
+import { fakeClock, fakeRun, isAllowedWrite, isReadOnlyGh, item, lock, memoryKv, MIN, prNode, record, recordingNotify, searchPage, T0, watchState } from './support'
 import type { RunAnswer } from './support'
 
 const K7 = 'github.com/acme/api#7'
 const K8 = 'github.com/acme/api#8'
 const W7 = 'github.com/octo-org/web#7'
 
-function world(o: { answer?: (argv: string[]) => RunAnswer | 'reject'; notify?: Notify; isWatcher?: boolean; hosts?: string } = {}) {
+function world(o: { answer?: Parameters<typeof fakeRun>[0]; ask?: string | null; isTyped?: boolean; notify?: Notify; isWatcher?: boolean; hosts?: string } = {}) {
   const kv = memoryKv()
   const run = fakeRun(o.answer ?? (() => ({ exitCode: 1 })))
   const cfg = parseConfig({ hosts: o.hosts ?? 'github.com' })
@@ -30,12 +31,18 @@ function world(o: { answer?: (argv: string[]) => RunAnswer | 'reject'; notify?: 
     applied.push(1)
   }
   let panels = 0
+  const asked: { question: string; options: string[] }[] = []
   const ctx: CommandContext = {
     watcher, kv, run, cfg, notify,
     isWatcher: () => o.isWatcher ?? false,
     openPanel: () => void panels++,
     refresh: async () => void refreshed.push(applied.length),
     now: async () => T0,
+    isTyped: o.isTyped ?? true,
+    ask: async (question, options) => {
+      asked.push({ question, options })
+      return o.ask ?? null
+    },
   }
   kv.seed(STATE_KEY, watchState(
     [record(), record({ number: 8 }), record({ owner: 'octo-org', repo: 'web', number: 7 })],
@@ -43,7 +50,7 @@ function world(o: { answer?: (argv: string[]) => RunAnswer | 'reject'; notify?: 
     { dismissed: { [`feedback:${W7}:c1`]: T0 - MIN } },
   ))
   kv.seed(LOCK_KEY, lock({ heartbeat: T0 - MIN }))
-  return { kv, run, ctx, applied, refreshed, panels: () => panels }
+  return { kv, run, ctx, applied, refreshed, asked, panels: () => panels }
 }
 
 const settle = async () => {
@@ -160,8 +167,8 @@ test('start and stop go to the watcher; anything else is usage', async () => {
   ctx.watcher.stop = async () => 'stopped'
   expect(await runCommand('start', ctx)).toBe('started')
   expect(await runCommand('  stop  ', ctx)).toBe('stopped')
-  expect(await runCommand('frobnicate', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | setup')
-  expect(await runCommand('', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | setup')
+  expect(await runCommand('frobnicate', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | setup')
+  expect(await runCommand('', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | setup')
 })
 
 function gh(argv: string[]): RunAnswer | 'reject' {
@@ -249,4 +256,125 @@ test('setup sends a test even with notifications off', async () => {
   const { ctx } = world({ answer: gh, notify: sent })
   await runCommand('setup', ctx)
   expect(sent.sent).toEqual([{ test: true }])
+})
+
+const TOPIC = 'The conversation'
+const THREAD1 = 'Reply to alice on app.ts'
+const waitingThread = (id: string, at = '2026-12-01T10:00:00Z') => ({
+  id, path: 'src/app.ts', isResolved: false, comments: { nodes: [{ createdAt: at, viewerDidAuthor: false, author: { login: 'alice' } }] },
+})
+const isWrite = (argv: string[]) => argv.includes('--input')
+const LINK = 'https://github.com/acme/api/pull/8#issuecomment-1'
+const posted = (over: object = {}): RunAnswer => ({ stdout: JSON.stringify({ data: {
+  addComment: { commentEdge: { node: { url: LINK } } },
+  addPullRequestReviewThreadReply: { comment: { url: LINK, state: 'SUBMITTED', ...over } },
+} }) })
+const places = (threads: object[]): RunAnswer =>
+  ({ stdout: JSON.stringify({ data: { repository: { pullRequest: { id: 'PR_8', reviewThreads: { nodes: threads } } } } }) })
+const nothingThere: RunAnswer = { stdout: '{"data":{"node":{"comments":{"nodes":[]}}}}' }
+
+function replying(o: { ask?: string | null; threads?: object[]; write?: RunAnswer | 'reject'; isTyped?: boolean; isWatcher?: boolean } = {}) {
+  const w = world({
+    ...o, ask: o.ask === undefined ? TOPIC : o.ask,
+    answer: (argv) => isWrite(argv) ? o.write ?? posted() : argv.some((a) => a.startsWith('id=')) ? nothingThere : places(o.threads ?? [waitingThread('T_1')]),
+  })
+  const sent = () => w.run.calls.flatMap((a, i) => (isWrite(a) ? [JSON.parse(w.run.inits[i]!.stdin!).variables as { id: string; body: string }] : []))
+  const kept = async () => (await w.kv.keys()).filter((k) => k.startsWith(POST_PREFIX))
+  return { ...w, sent, kept }
+}
+
+test('reply posts to the chosen place', async () => {
+  const r = replying({ ask: THREAD1 })
+  expect(await runCommand('reply #8 post:Fixed.', r.ctx)).toBe(`Posted to acme/api#8: ${LINK}`)
+  expect(r.sent().map((v) => v.id)).toEqual(['T_1'])
+  expect(r.asked).toEqual([{ question: 'Where should this go on acme/api#8?', options: [TOPIC, THREAD1, "Don't post"] }])
+  r.run.calls.forEach((argv, i) => expect(isReadOnlyGh(argv) || isAllowedWrite(argv, r.run.inits[i]?.stdin)).toBe(true))
+})
+
+test('reply to the conversation uses the PR itself', async () => {
+  const r = replying()
+  expect(await runCommand('reply acme/api#8 post:Fixed.', r.ctx)).toBe(`Posted to acme/api#8: ${LINK}`)
+  expect(r.sent().map((v) => v.id)).toEqual(['PR_8'])
+})
+
+test('a reply not typed by the person does nothing', async () => {
+  const r = replying({ isTyped: false })
+  expect(await runCommand('reply #8 post:Fixed.', r.ctx)).toBe('Replies can only be sent by typing the command in Claude Code.')
+  expect([r.run.calls, r.asked, await r.kept()]).toEqual([[], [], []])
+})
+
+test('each refusal comes before any gh call', async () => {
+  const usage = "Usage: /pr-watch reply <owner/repo#N | #N> post:<your text>"
+  const control = 'That reply has a control character in it; nothing was posted.'
+  const cases: [string, string][] = [
+    ['reply', usage], ['reply #8', usage], ['reply #8 fix it', usage], ['reply #8 post:', usage], ['reply #8 post: \n ', usage], ['reply post:x', usage],
+    [`reply #8 post:${'a '.repeat(10_001)}`, 'That reply is too long (20,000 characters at most).'],
+    [`reply #8 post:a${String.fromCharCode(27)}b`, control], [`reply #8 post:a${String.fromCharCode(0xd800)}b`, control], [`reply #8 post:a${String.fromCharCode(0)}b`, control],
+    ['reply #8 post:x <!-- pr-watch:1 -->', "That reply holds pr-watch's own marker; nothing was posted."],
+    ['reply #8 post:mail bob@mail.example.test or /home/bob', 'Not posted: the text seems to hold an email address, a home-folder path. If that is intended, post it on GitHub.'],
+    ['reply #99 post:x', 'No watched PR matches #99.'], ['reply x post:y', usage],
+  ]
+  for (const [args, want] of cases) {
+    const r = replying()
+    const got = await runCommand(args, r.ctx)
+    expect([args, got]).toEqual([args, want])
+    expect([r.run.calls, r.asked, await r.kept()]).toEqual([[], [], []])
+  }
+  const r = replying()
+  expect(await runCommand('reply #7 post:x', r.ctx)).toContain('More than one watched PR is #7')
+  expect(r.run.calls).toEqual([])
+})
+
+test('the text is kept as typed', async () => {
+  const r = replying()
+  await runCommand('  reply #8 post:  a\r\n\r\n  b   c post: d ', r.ctx)
+  expect(r.sent()[0]!.body.startsWith('a\n\n  b   c post: d\n\n<!-- pr-watch:')).toBe(true)
+})
+
+test('anything but a place posts nothing', async () => {
+  for (const ask of ["Don't post", null, 'something else', '']) {
+    const r = replying({ ask })
+    expect(await runCommand('reply #8 post:x', r.ctx)).toBe('Not posted.')
+    expect([r.sent(), await r.kept()]).toEqual([[], []])
+  }
+})
+
+test('the question says how many threads are left out', async () => {
+  const threads = [waitingThread('T_1'), waitingThread('T_2'), waitingThread('T_3')]
+  const r = replying({ threads })
+  await runCommand('reply #8 post:x', r.ctx)
+  expect(r.asked[0]!.question).toBe('1 more thread is waiting; reply to that on GitHub. Where should this go on acme/api#8?')
+  expect(r.asked[0]!.options).toHaveLength(4)
+  const r2 = replying({ threads: [...threads, waitingThread('T_4')] })
+  await runCommand('reply #8 post:x', r2.ctx)
+  expect(r2.asked[0]!.question).toBe('2 more threads are waiting; reply to those on GitHub. Where should this go on acme/api#8?')
+})
+
+test('a reply is the same in the watcher and with no watcher', async () => {
+  for (const isWatcher of [true, false]) {
+    const r = replying({ isWatcher })
+    r.kv.seed(LOCK_KEY, lock({ released: true }))
+    expect(await runCommand('reply #8 post:x', r.ctx)).toBe(`Posted to acme/api#8: ${LINK}`)
+    expect(await requests(r.kv)).toEqual([])
+  }
+})
+
+test('each outcome has its reply', async () => {
+  const cases: [Parameters<typeof replying>[0], string][] = [
+    [{ write: { stdout: '{"data":{"addComment":{"commentEdge":{"node":{"url":7}}}}}' } }, 'Posted to acme/api#8.'],
+    [{ ask: THREAD1, write: posted({ state: 'PENDING' }) }, 'Added to your unsubmitted review on acme/api#8; submit it on GitHub to publish it.'],
+    [{ write: { exitCode: 1, stderr: 'gh: Not Found (HTTP 404)' } }, "Not posted: GitHub couldn't find it."],
+    [{ write: 'reject' }, "GitHub didn't confirm the post to acme/api#8. Don't send it again; /pr-watch replies checks whether it went out."],
+  ]
+  for (const [o, want] of cases) expect(await runCommand('reply #8 post:x', replying(o).ctx)).toBe(want)
+
+  const again = replying({ write: 'reject' })
+  await runCommand('reply #8 post:x', again.ctx)
+  expect(await runCommand('reply #8 post:x', again.ctx)).toBe('That same reply is already on its way or unconfirmed; /pr-watch replies shows it.')
+  const refusing = replying()
+  refusing.kv.refuseWrites(true)
+  expect(await runCommand('reply #8 post:x', refusing.ctx)).toBe("Couldn't save the reply first, so nothing was posted.")
+  const deaf = world({ answer: () => 'reject', ask: TOPIC })
+  expect(await runCommand('reply #8 post:x', deaf.ctx)).toBe("Couldn't read acme/api#8 from GitHub; nothing was posted.")
+  expect(deaf.asked).toEqual([])
 })

@@ -131,6 +131,8 @@ async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Prom
     watcher, kv, run, cfg, notify, isWatcher, refresh,
     openPanel: () => void $.ui.open(PANE).catch(() => {}),
     now: () => $.clock.now(),
+    isTyped: false,
+    ask: async () => null,
   }
   await refresh()
   const lock = await peekLock(kv)
@@ -159,8 +161,8 @@ export const register: Register = (on, options) => {
     ended = false
     await $.command.register({
       name: 'pr-watch',
-      description: 'Watch the pull requests you author: start, stop, status, dismiss <owner/repo#N>, setup',
-      argumentHint: '[start|stop|status|dismiss <ref>|setup]',
+      description: 'Watch the pull requests you author: start, stop, status, dismiss <owner/repo#N>, reply <owner/repo#N> post:<text>, setup',
+      argumentHint: '[start|stop|status|dismiss <ref>|reply <ref> post:<text>|setup]',
     })
     booting ??= attempt(() => boot($, cfg, () => ended), null)
     app = await booting
@@ -194,7 +196,12 @@ export const register: Register = (on, options) => {
       app ??= started
     }
     if (!app) return { text: "PR watch couldn't start in this session; try again, or restart Claude Code.", isTextDisplayOnly: true }
-    const ctx: CommandContext = { ...app.ctx, openPanel: () => void $.ui.open(PANE).catch(() => {}) }
+    const ctx: CommandContext = {
+      ...app.ctx,
+      openPanel: () => void $.ui.open(PANE).catch(() => {}),
+      isTyped: e.origin.kind === 'composer',
+      ask: (question, choices) => attempt<string | null>(() => $.ui.ask(question, { options: choices, header: 'Reply' }), null),
+    }
     const text = await attempt(() => runCommand(e.args, ctx), 'PR watch: that command failed; try again.')
     void app.refresh()
     return { text, isTextDisplayOnly: true }
