@@ -52,7 +52,7 @@ function cutTo(text: string, columns: number): string {
 // Strict on purpose: only a pull request's own page, with owner and repository as
 // GitHub spells them. The URL reaches rundll32, explorer, wslview or xdg-open, which
 // read quotes, `$`, `;`, `&` and the like, so anything else is drawn as plain text.
-const SAFE_URL = /^https:\/\/([A-Za-z0-9.-]+)\/[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.\.?\/)[A-Za-z0-9._-]+\/pull\/\d{1,10}$/
+const SAFE_URL = /^https:\/\/([A-Za-z0-9.-]+)\/[A-Za-z0-9][A-Za-z0-9_-]*\/(?!\.\.?\/)[A-Za-z0-9._-]+\/pull\/\d{1,10}$/
 export function linkFor(url: string, hosts: string[]): string | null {
   const m = SAFE_URL.exec(url)
   if (!m) return null

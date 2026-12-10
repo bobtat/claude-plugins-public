@@ -7,7 +7,7 @@ const TITLE = 'PR watch'
 const SEND_TIMEOUT_MS = 15_000
 const FALLBACK = 'Claude Code'
 // Owner and repository as GitHub allows them, so nothing else reaches a notifier's argv.
-const PR_KEY = /^[^/]+\/([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+#\d+)$/
+const PR_KEY = /^[^/]+\/([A-Za-z0-9][A-Za-z0-9_-]*\/[A-Za-z0-9._-]+#\d+)$/
 
 type Failure = NotifyResult['failures'][number]
 

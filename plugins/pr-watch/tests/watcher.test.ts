@@ -682,6 +682,14 @@ test('a malformed login is a bad answer and is asked again', async () => {
   expect(searches(run)).toHaveLength(1)
 })
 
+test('an enterprise managed login with an underscore is searched', async () => {
+  const { kv, run, w } = world({ login: () => ({ stdout: 'me_acme\n' }) })
+  await w.start()
+  await flush()
+  expect(stateOf(kv).errors['github.com']).toBeUndefined()
+  expect(searches(run).map((a) => arg(a, 'q='))).toEqual(['is:pr is:open archived:false sort:created-asc author:me_acme'])
+})
+
 test('a partial answer is used and reported', async () => {
   const { kv, w } = world({
     search: () => ({

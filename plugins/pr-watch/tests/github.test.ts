@@ -329,6 +329,11 @@ test('parsePrState reads the state or answers null', () => {
   expect(parsePrState('nope')).toBe(null)
 })
 
+test('mentions keep an underscore in a login', () => {
+  const pr = only([prNode({ comments: [comment('A', 'me', { body: '@jane_acme done, _@bob_ too' })] })])
+  expect(pr.comments[0]!.answersAuthors).toEqual(['jane_acme', 'bob'])
+})
+
 test('classifyGhError names each kind', () => {
   const ok = parse([prNode()])
   const bad = null

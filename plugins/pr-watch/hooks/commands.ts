@@ -17,7 +17,8 @@ export interface CommandContext {
 const USAGE = 'Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | setup'
 const GH_TIMEOUT_MS = 30_000
 const SEARCH_TIMEOUT_MS = 60_000
-const LOGIN = /^[A-Za-z0-9-]{1,39}$/
+// Enterprise managed users carry an underscore and a short code.
+const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/
 
 const short = (r: PrRecord): string => `${r.owner}/${r.repo}#${r.number}`
 
@@ -116,7 +117,7 @@ async function setup(ctx: CommandContext): Promise<string> {
     const auth = await gh(ctx, authArgv(host))
     // gh auth status writes to stderr in some versions and stdout in others.
     const said = auth ? `${auth.stdout}\n${auth.stderr}` : ''
-    const login = /Logged in to \S+ (?:account|as) ([A-Za-z0-9-]+)/.exec(said)?.[1]
+    const login = /Logged in to \S+ (?:account|as) ([A-Za-z0-9_-]+)/.exec(said)?.[1]
     if (auth?.exitCode !== 0) lines.push(`${host}: not logged in`)
     else lines.push(login && LOGIN.test(login) ? `${host}: logged in as ${login}` : `${host}: logged in`)
 

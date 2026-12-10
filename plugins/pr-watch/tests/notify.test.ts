@@ -135,6 +135,12 @@ test('an item whose key is not owner/repo#N is not sent', async () => {
   expect(run.calls.map((a) => a[3])).toEqual(['acme/api#2 needs you: conflict'])
 })
 
+test('an owner with an underscore is sent', async () => {
+  const { run, notify } = harness('linux', () => ({ exitCode: 0 }))
+  await notify({ items: [item('github.com/jane_acme/api#3', 'conflict')] })
+  expect(run.calls.map((a) => a[3])).toEqual(['jane_acme/api#3 needs you: conflict'])
+})
+
 test('a hostile stderr line is cut to one safe line', async () => {
   const { notify } = harness('linux', () => ({ exitCode: 1, stderr: '\u202eevil\u0007 ' + 'x'.repeat(500) }), { ui: true })
   const [failure] = (await notify({ test: true })).failures
