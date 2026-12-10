@@ -1,6 +1,8 @@
 import type { Config } from './config'
 import type { Kv, Notify, Run } from './deps'
 import { authArgv, loginArgv, orgsArgv, parseSearch, searchArgv } from './github'
+import { newPost, readPlaces, sendPost } from './outbox'
+import { scanText } from './scan'
 import { addRequest, isStale, peekLock, peekState, peekStateOf } from './store'
 import type { PrRecord, WatchState } from './types'
 import { safeLine, statusText, visible } from './view'
@@ -12,9 +14,14 @@ export interface CommandContext {
   openPanel: () => void
   refresh: () => Promise<void>
   now: () => Promise<number>
+  isTyped: boolean                                                     // the person entered this command themselves
+  ask: (question: string, options: string[]) => Promise<string | null>   // null: dismissed
 }
 
-const USAGE = 'Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | setup'
+const USAGE = 'Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | setup'
+const REPLY_USAGE = 'Usage: /pr-watch reply <owner/repo#N | #N> post:<your text>'
+const MAX_REPLY = 20_000
+const DONT_POST = "Don't post"
 const GH_TIMEOUT_MS = 30_000
 const SEARCH_TIMEOUT_MS = 60_000
 // Enterprise managed users carry an underscore and a short code.
@@ -29,6 +36,8 @@ export async function runCommand(args: string, ctx: CommandContext): Promise<str
     case 'stop': return ctx.watcher.stop()
     case 'status': return status(ctx)
     case 'dismiss': return rest.length === 1 ? dismiss(rest[0]!, ctx) : USAGE
+    // Not split on spaces: the text is posted as it was typed.
+    case 'reply': return reply(args.trim(), ctx)
     case 'setup': return setup(ctx)
     default: return USAGE
   }
@@ -53,17 +62,61 @@ function matching(s: WatchState, ref: string): PrRecord[] | null {
     && r.owner.toLowerCase() === owner!.toLowerCase() && r.repo.toLowerCase() === repo!.toLowerCase())
 }
 
-async function dismiss(ref: string, ctx: CommandContext): Promise<string> {
+function findPr(s: WatchState, ref: string, usage: string): { rec: PrRecord } | { text: string } {
   const shown = safeLine(ref, 60)
-  const s = visible(await peekState(ctx.kv), ctx.cfg.hosts)
   const found = matching(s, ref)
-  if (found === null) return USAGE
-  if (found.length === 0) return `No watched PR matches ${shown}.`
+  if (found === null) return { text: usage }
+  if (found.length === 0) return { text: `No watched PR matches ${shown}.` }
   if (found.length > 1) {
     const list = found.map((r) => `  ${safeLine(short(r), 80)}${hostsDiffer(found) ? ` (${safeLine(r.host, 60)})` : ''}`)
-    return [`More than one watched PR is ${shown}; name one:`, ...list].join('\n')
+    return { text: [`More than one watched PR is ${shown}; name one:`, ...list].join('\n') }
   }
-  const rec = found[0]!
+  return { rec: found[0]! }
+}
+
+// Every step before the dialog can only refuse, and nothing is sent without its answer.
+async function reply(args: string, ctx: CommandContext): Promise<string> {
+  if (!ctx.isTyped) return 'Replies can only be sent by typing the command in Claude Code.'
+  const parsed = /^reply\s+(\S+)\s+post:([\s\S]*)$/.exec(args)
+  if (!parsed) return REPLY_USAGE
+  const text = parsed[2]!.replace(/\r\n/g, '\n').trim()
+  if (text === '') return REPLY_USAGE
+  if (text.length > MAX_REPLY) return 'That reply is too long (20,000 characters at most).'
+  if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]|\p{Cs}/u.test(text)) return 'That reply has a control character in it; nothing was posted.'
+  if (text.includes('<!-- pr-watch:')) return "That reply holds pr-watch's own marker; nothing was posted."
+  const kinds = scanText(text)
+  if (kinds.length > 0) return `Not posted: the text seems to hold ${kinds.join(', ')}. If that is intended, post it on GitHub.`
+
+  const found = findPr(visible(await peekState(ctx.kv), ctx.cfg.hosts), parsed[1]!, REPLY_USAGE)
+  if ('text' in found) return found.text
+  const name = safeLine(short(found.rec), 80)
+  const read = await readPlaces(ctx.run, found.rec)
+  if (read === null) return `Couldn't read ${name} from GitHub; nothing was posted.`
+  const { places, more } = read
+  const others = more === 0 ? '' : more === 1
+    ? '1 more thread is waiting; reply to that on GitHub. '
+    : `${more} more threads are waiting; reply to those on GitHub. `
+  const answer = await ctx.ask(`${others}Where should this go on ${name}?`, [...places.map((p) => p.label), DONT_POST])
+  const place = places.find((p) => p.label === answer)
+  if (!place) return 'Not posted.'
+
+  const sent = await sendPost(ctx.kv, ctx.run, newPost(found.rec, place, text, await ctx.now()))
+  switch (sent.kind) {
+    case 'posted':
+      if (sent.isPending) return `Added to your unsubmitted review on ${name}; submit it on GitHub to publish it.`
+      return sent.url === null ? `Posted to ${name}.` : `Posted to ${name}: ${sent.url}`
+    case 'refused': return `Not posted: ${sent.why}.`
+    case 'unknown': return `GitHub didn't confirm the post to ${name}. Don't send it again; /pr-watch replies checks whether it went out.`
+    case 'duplicate': return 'That same reply is already on its way or unconfirmed; /pr-watch replies shows it.'
+    case 'not-saved': return "Couldn't save the reply first, so nothing was posted."
+  }
+}
+
+async function dismiss(ref: string, ctx: CommandContext): Promise<string> {
+  const s = visible(await peekState(ctx.kv), ctx.cfg.hosts)
+  const found = findPr(s, ref, USAGE)
+  if ('text' in found) return found.text
+  const { rec } = found
   const itemIds = s.items.filter((i) => i.pr === rec.key && !(i.id in s.dismissed)).map((i) => i.id)
   if (itemIds.length === 0) return `Nothing on ${safeLine(short(rec), 80)} needs you.`
   const now = await ctx.now()
