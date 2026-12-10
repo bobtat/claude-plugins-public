@@ -167,8 +167,8 @@ test('start and stop go to the watcher; anything else is usage', async () => {
   ctx.watcher.stop = async () => 'stopped'
   expect(await runCommand('start', ctx)).toBe('started')
   expect(await runCommand('  stop  ', ctx)).toBe('stopped')
-  expect(await runCommand('frobnicate', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear] | setup')
-  expect(await runCommand('', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear] | setup')
+  expect(await runCommand('frobnicate', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | setup')
+  expect(await runCommand('', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | setup')
 })
 
 function gh(argv: string[]): RunAnswer | 'reject' {
@@ -259,7 +259,7 @@ test('setup sends a test even with notifications off', async () => {
 })
 
 const TOPIC = 'The conversation'
-const THREAD1 = 'Reply to alice on app.ts'
+const THREAD1 = 'Reply to alice on src/app.ts'
 const waitingThread = (id: string, at = '2026-12-01T10:00:00Z') => ({
   id, path: 'src/app.ts', isResolved: false, comments: { nodes: [{ createdAt: at, viewerDidAuthor: false, author: { login: 'alice' } }] },
 })
@@ -287,7 +287,7 @@ test('reply posts to the chosen place', async () => {
   const r = replying({ ask: THREAD1 })
   expect(await runCommand('reply #8 post:Fixed.', r.ctx)).toBe(`Posted to acme/api#8: ${LINK}`)
   expect(r.sent().map((v) => v.id)).toEqual(['T_1'])
-  expect(r.asked).toEqual([{ question: 'Where should this go on acme/api#8?', options: [TOPIC, THREAD1, "Don't post"] }])
+  expect(r.asked).toEqual([{ question: 'Where should "Fixed." (6 characters) go on acme/api#8?', options: ["Don't post", TOPIC, THREAD1] }])
   r.run.calls.forEach((argv, i) => expect(isReadOnlyGh(argv) || isAllowedWrite(argv, r.run.inits[i]?.stdin)).toBe(true))
 })
 
@@ -343,11 +343,11 @@ test('the question says how many threads are left out', async () => {
   const threads = [waitingThread('T_1'), waitingThread('T_2'), waitingThread('T_3')]
   const r = replying({ threads })
   await runCommand('reply #8 post:x', r.ctx)
-  expect(r.asked[0]!.question).toBe('1 more thread is waiting; reply to that on GitHub. Where should this go on acme/api#8?')
+  expect(r.asked[0]!.question).toBe('1 more thread is waiting; reply to that on GitHub. Where should "x" (1 character) go on acme/api#8?')
   expect(r.asked[0]!.options).toHaveLength(4)
   const r2 = replying({ threads: [...threads, waitingThread('T_4')] })
   await runCommand('reply #8 post:x', r2.ctx)
-  expect(r2.asked[0]!.question).toBe('2 more threads are waiting; reply to those on GitHub. Where should this go on acme/api#8?')
+  expect(r2.asked[0]!.question).toBe('2 more threads are waiting; reply to those on GitHub. Where should "x" (1 character) go on acme/api#8?')
 })
 
 test('a reply is the same in the watcher and with no watcher', async () => {
@@ -380,6 +380,10 @@ test('each outcome has its reply', async () => {
 })
 
 const SENT = T0 - 2 * MIN
+const UNCHECKED = [
+  "acme/api#8: couldn't check; try again later. Your text:", '  x',
+  '/pr-watch replies clear all removes every one of these; any of them may have been posted.',
+].join('\n')
 const keptPost = (text: string, over: object = {}) => ({
   ...newPost(record({ number: 8 }), { subject: 'PR_8', isThread: false, label: TOPIC }, text, SENT), ...over,
 })
@@ -413,10 +417,10 @@ test('replies: each outcome has its words', async () => {
   ].join('\n'))
   const dead = checking({ dead: true })
   dead.keep('x')
-  expect(await runCommand('replies', dead.ctx)).toBe("acme/api#8: couldn't check; try again later.")
+  expect(await runCommand('replies', dead.ctx)).toBe(UNCHECKED)
   const elsewhere = checking({ hosts: 'ghe.example.test' })
   elsewhere.keep('x')
-  expect(await runCommand('replies', elsewhere.ctx)).toBe("acme/api#8: couldn't check; try again later.")
+  expect(await runCommand('replies', elsewhere.ctx)).toBe(UNCHECKED)
   expect(elsewhere.run.calls).toEqual([])
 })
 
@@ -440,7 +444,7 @@ test('replies: one sent again while it was being checked is left alone', async (
     c.kv.bump(`${POST_PREFIX}x`)
     return check(argv, init)
   }
-  expect(await runCommand('replies', c.ctx)).toBe("acme/api#8: couldn't check; try again later.")
+  expect(await runCommand('replies', c.ctx)).toBe(UNCHECKED)
   expect(await c.left()).toEqual([['x', false]])
 })
 
@@ -494,4 +498,32 @@ test('status counts unconfirmed replies', async () => {
   expect(await runCommand('status', c.ctx)).toBe('PR watch: 2 need you · 1 waiting')
   c.keep('x')
   expect(await runCommand('status', c.ctx)).toBe('PR watch: 2 need you · 1 waiting · 1 reply unconfirmed')
+})
+
+test('the question shows the start of the text and its length', async () => {
+  const r = replying()
+  await runCommand(`reply #8 post:one\n\n${'w'.repeat(300)}`, r.ctx)
+  const { question } = r.asked[0]!
+  expect(question).toMatch(/^Where should "one w+\u2026" \(305 characters\) go on acme\/api#8\?$/)
+  expect(question.length).toBeLessThan(180)
+})
+
+test('replies clear all removes every reply but one still being sent', async () => {
+  const c = checking()
+  c.keep('sending', { at: T0 })
+  c.keep('unknown')
+  c.keep('lost', { isMissing: true })
+  c.kv.seed(`${POST_PREFIX}junk`, 'junk')
+  expect(await runCommand('replies clear all', c.ctx)).toBe('Removed 3 replies. Any of them may have been posted.')
+  expect((await c.kv.keys()).filter((k) => k.startsWith(POST_PREFIX))).toEqual([`${POST_PREFIX}sending`])
+  expect(await runCommand('replies clear all', c.ctx)).toBe('Nothing to remove.')
+  for (const args of ['replies all', 'replies clear all x', 'replies constructor']) expect(await runCommand(args, c.ctx)).toContain('Usage: ')
+})
+
+test('replies says when a stored one cannot be read', async () => {
+  const c = checking()
+  c.kv.seed(`${POST_PREFIX}junk`, 'junk')
+  expect(await runCommand('replies', c.ctx)).toBe([
+    "1 stored reply can't be read.", '/pr-watch replies clear all removes every one of these; any of them may have been posted.',
+  ].join('\n'))
 })
