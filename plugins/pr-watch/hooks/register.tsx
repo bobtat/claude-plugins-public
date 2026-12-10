@@ -9,6 +9,7 @@ import { clockFrom, keptEvery, kvFrom, runFrom } from './deps'
 import type { Kept, Run } from './deps'
 import { emptyState } from './items'
 import { makeNotify } from './notify'
+import { hex16 } from './outbox'
 import { peekLock, peekStateOf } from './store'
 import type { PrWatchView } from './types'
 import { groups, openUrl, Panel, statusText, visible } from './view'
@@ -26,8 +27,6 @@ const NO_VIEW: PrWatchView = { state: emptyState(), lock: null, health: null }
 const viewAtom = atom({ plugin: 'pr-watch', key: 'view' } as const, NO_VIEW, { shape: 'view-2' })
 
 interface App { ctx: CommandContext; watcher: Watcher; run: Run; platform: string; refresh: () => Promise<void>; timer: Kept; holder: string }
-
-const hex16 = (): string => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('')
 
 async function attempt<T>(job: () => Promise<T>, fallback: T): Promise<T> {
   try {
