@@ -1,10 +1,12 @@
+import { isWatched } from './config'
 import type { Config } from './config'
 import { keptEvery } from './deps'
 import type { Clock, Kept, Kv, Notify, Run } from './deps'
 import {
-  classifyGhError, loginArgv, parsePrState, parseSearch, partialDetail, prStateArgv, searchArgv, versionArgv,
+  classifyGhError, loginArgv, parsePrState, parseReviewers, parseSearch, partialDetail, prStateArgv, reviewersArgv,
+  searchArgv, teamMembersArgv, versionArgv,
 } from './github'
-import type { Lookup, SearchResult } from './github'
+import type { Lookup, Reviewers, SearchResult, Team } from './github'
 import { applyDismiss, nextState, prune } from './items'
 import {
   beat, clearRequests, HEARTBEAT_MS, isStale, ownsLock, peekLock, pendingRequests, readLock, readState, releaseLock,
@@ -32,9 +34,22 @@ const VERSION_TIMEOUT_MS = 10_000
 const MAX_BACKOFF_MS = 30 * 60_000
 const LOOKUPS_PER_POLL = 10
 const LOOKUP_EVERY_MS = 60 * 60_000
+const REVIEWER_QUERIES_PER_POLL = 10
+const REVIEWERS_EVERY_MS = 60 * 60_000
+const REVIEWERS_TIMEOUT_MS = 30_000
+const TEAM_EVERY_MS = 24 * 60 * 60_000
 const SUMMARY_OVER = 3
 // Enterprise managed users carry an underscore and a short code.
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/
+
+// A question to gh that went unanswered, and why no more should be asked in this poll.
+class StopAsking extends Error {
+  readonly rateLimit: string | null
+  constructor(rateLimit: string | null) {
+    super()
+    this.rateLimit = rateLimit
+  }
+}
 
 const newMutex = (): Mutex => ({ chain: Promise.resolve(), ticking: false })
 const healthy = (): Health => ({ saveFailedAt: null, notifyFailing: false, tookOver: false, pollFailing: null })
@@ -78,6 +93,9 @@ export class Watcher {
   // Null until the first poll of a run asks gh.
   private ghMissing: boolean | null = null
   private readonly logins = new Map<string, string>()
+  // When each PR's reviewers were last asked for, whatever came of it.
+  private readonly asked = new Map<PrKey, { head: string; at: number }>()
+  private readonly teams = new Map<string, { members: string[]; at: number }>()
   // Items raised by a save that was refused; sent once a save succeeds, since a refused
   // write may still have landed and then no later poll raises them again.
   private readonly owed = new Map<string, Item>()
@@ -471,6 +489,8 @@ export class Watcher {
       if (after === null) break
     }
 
+    const { learned, limited: reviewersLimited } = await this.learnReviewers(host, me, [...prs.values()], now)
+
     // A PR the search stops returning but that stays open (an archived repository, an
     // org behind SSO) would otherwise cost a lookup on every poll for as long as it lasts.
     const due = Object.values(s.prs)
@@ -479,8 +499,9 @@ export class Watcher {
       .sort((a, b) => lookedAt(a, now) - lookedAt(b, now) || (a.key < b.key ? -1 : 1))
       .slice(0, LOOKUPS_PER_POLL)
     const missing: Record<PrKey, Lookup | null> = {}
-    let limited: string | null = null
+    let limited = reviewersLimited
     for (const rec of due) {
+      if (limited !== null) break
       const found = await this.lookUp(host, me, rec.owner, rec.repo, rec.number)
       if (typeof found === 'object' && found !== null) {
         limited = found.detail
@@ -489,7 +510,7 @@ export class Watcher {
       missing[rec.key] = found
     }
 
-    const next = nextState(s, host, me, [...prs.values()], missing, this.cfg, now)
+    const next = nextState(s, host, me, [...prs.values()], missing, this.cfg, now, learned)
     raised.push(...next.raised)
     let out = prune(next.state, now)
     out = withoutError(out, host)
@@ -501,6 +522,67 @@ export class Watcher {
       login: { ...out.login, [host]: me },
       watchedOf: { ...out.watchedOf, [host]: { shown: prs.size, total: Math.max(issueCount, prs.size) } },
     }
+  }
+
+  // Never fails a poll: what could not be learned now is asked again later.
+  private async learnReviewers(
+    host: string, me: string, prs: PrSnapshot[], now: number,
+  ): Promise<{ learned: Record<PrKey, string[]>; limited: string | null }> {
+    const learned: Record<PrKey, string[]> = {}
+    const due = prs
+      .filter((p) => p.state === 'OPEN' && isWatched(this.cfg, p))
+      .map((p) => ({ p, last: this.asked.get(p.key) }))
+      .filter(({ p, last }) => !last || last.head !== p.headSha || now - last.at >= REVIEWERS_EVERY_MS)
+      .sort((a, b) => (a.last?.at ?? 0) - (b.last?.at ?? 0))
+      .slice(0, REVIEWER_QUERIES_PER_POLL)
+    try {
+      for (const { p } of due) {
+        this.asked.set(p.key, { head: p.headSha, at: now })
+        const found = await this.reviewersOf(host, me, p)
+        if (found === null) continue
+        const logins = learned[p.key] = [...found.logins]
+        for (const team of found.teams) logins.push(...await this.membersOf(host, team, now))
+      }
+    } catch (error) {
+      if (!(error instanceof StopAsking)) throw error
+      return { learned, limited: error.rateLimit }
+    }
+    return { learned, limited: null }
+  }
+
+  private async ask(argv: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    try {
+      return await this.deps.run(argv, { timeoutMs: REVIEWERS_TIMEOUT_MS })
+    } catch {
+      throw new StopAsking(null)
+    }
+  }
+
+  private async reviewersOf(host: string, me: string, p: PrSnapshot): Promise<Reviewers | null> {
+    const out = await this.ask(reviewersArgv(host, p.owner, p.repo, p.number))
+    // gh exits 1 when GraphQL answers errors beside data, as for a team the token may not read.
+    const found = parseReviewers(out.stdout, me)
+    if (found === null) this.stopIfLimited(out)
+    return found
+  }
+
+  private async membersOf(host: string, team: Team, now: number): Promise<string[]> {
+    const limit = this.cfg.teamExpansionLimit
+    const argv = limit > 0 ? teamMembersArgv(host, team, limit) : null
+    if (argv === null) return []
+    const key = `${host}/${team.org}/${team.slug}`.toLowerCase()
+    const known = this.teams.get(key)
+    if (known && now - known.at < TEAM_EVERY_MS) return known.members
+    const out = await this.ask(argv)
+    if (out.exitCode !== 0) this.stopIfLimited(out)
+    const lines = out.exitCode === 0 ? out.stdout.split('\n').map((l) => l.trim()).filter((l) => l !== '') : []
+    const members = lines.length > limit ? [] : lines.filter((l) => LOGIN.test(l))
+    this.teams.set(key, { members, at: now })
+    return members
+  }
+
+  private stopIfLimited(out: { exitCode: number; stdout: string; stderr: string }): void {
+    if (classifyGhError(out.exitCode, out.stderr, null, out.stdout) === 'rate-limit') throw new StopAsking(`exit ${out.exitCode}`)
   }
 
   // Null when the state could not be learned; a rate limit is told apart so the lookups stop.

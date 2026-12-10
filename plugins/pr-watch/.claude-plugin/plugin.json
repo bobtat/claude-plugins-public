@@ -48,6 +48,18 @@
       "description": "Logins whose comments are treated as feedback to act on, separated by commas or spaces. Comments from anyone else are raised as untrusted.",
       "default": ""
     },
+    "teamExpansionLimit": {
+      "type": "number",
+      "title": "Largest team to trust",
+      "description": "A team asked to review counts as trusted reviewers only if it has at most this many members (0 to 100; 0 counts no team)",
+      "default": 10
+    },
+    "rebaseApproved": {
+      "type": "boolean",
+      "title": "Rebase approved pull requests",
+      "description": "Whether a merge conflict on a pull request that is already approved may be handled automatically. Nothing is handled automatically yet.",
+      "default": true
+    },
     "pollMinutes": {
       "type": "number",
       "title": "Poll interval (minutes)",

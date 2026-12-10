@@ -328,7 +328,7 @@ function ghDefault(argv: string[]): RunAnswer {
   return { exitCode: 1, stderr: 'not stubbed' }
 }
 
-// Exactly the gh calls Plan 1 may make: each read-only, each argv spelled out.
+// Exactly the gh calls pr-watch may make: each read-only, each argv spelled out.
 export function isReadOnlyGh(argv: string[]): boolean {
   const same = (want: string[]) => argv.length === want.length && want.every((w, i) => argv[i] === w)
   if (same(['gh', '--version'])) return true
@@ -337,6 +337,8 @@ export function isReadOnlyGh(argv: string[]): boolean {
   if (same(['gh', 'auth', 'status', '--hostname', host])) return true
   if (same(['gh', 'api', 'user', '--hostname', host, '--jq', '.login'])) return true
   if (same(['gh', 'api', 'user/orgs', '--hostname', host, '--paginate', '--jq', '.[].login'])) return true
+  if (/^orgs\/[A-Za-z0-9][A-Za-z0-9_-]*\/teams\/[A-Za-z0-9][A-Za-z0-9_-]*\/members\?per_page=\d+$/.test(argv[2] ?? '')
+    && same(['gh', 'api', argv[2]!, '--hostname', host, '--jq', '.[].login'])) return true
   if (!same(['gh', 'api', 'graphql', '--hostname', host, ...argv.slice(5)])) return false
   const pairs = argv.slice(5)
   if (pairs.length % 2 !== 0 || pairs[0] !== '-f' || !/^query=query\(/.test(pairs[1] ?? '')) return false
