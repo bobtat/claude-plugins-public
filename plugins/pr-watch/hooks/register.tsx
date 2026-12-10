@@ -25,7 +25,7 @@ const holderAtom = atom({ plugin: 'pr-watch', key: 'holder' } as const, '', { sh
 const NO_VIEW: PrWatchView = { state: emptyState(), lock: null, health: null }
 const viewAtom = atom({ plugin: 'pr-watch', key: 'view' } as const, NO_VIEW, { shape: 'view-1' })
 
-interface App { ctx: CommandContext; watcher: Watcher; run: Run; platform: string; refresh: () => Promise<void>; timer: Kept }
+interface App { ctx: CommandContext; watcher: Watcher; run: Run; platform: string; refresh: () => Promise<void>; timer: Kept; holder: string }
 
 const hex16 = (): string => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('')
 
@@ -38,6 +38,13 @@ async function attempt<T>(job: () => Promise<T>, fallback: T): Promise<T> {
 }
 
 // The holder outlives a reload of this module, so the reloaded code can resume the lock it held.
+// $.state is the session's, and /clear starts a new session without it while this module
+// goes on, so keepHolder writes it back; otherwise a reload after /clear loses the lock.
+async function keepHolder($: EngineInterface, holder: string): Promise<void> {
+  const held = await attempt(() => read($, holderAtom), holder)
+  if (held !== holder) await attempt(() => update($, holderAtom, () => holder), holder)
+}
+
 async function holderOf($: EngineInterface): Promise<string> {
   const held = await attempt(() => read($, holderAtom), '')
   if (held !== '') return held
@@ -84,6 +91,8 @@ async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Prom
   let timer: Kept | null = null
   // The only writer of the status line. Never throws: a timer has nowhere to report to.
   const refreshOnce = async () => {
+    // A backstop for a swap whose session.load this module missed.
+    await keepHolder($, holder)
     try {
       const [stored, lock, now] = await Promise.all([peekStateOf(kv), peekLock(kv), $.clock.now()])
       try {
@@ -131,7 +140,7 @@ async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Prom
   }
   await refresh()
   timer = keptEvery(clock, VIEW_MS, await $.clock.now(), () => void refresh())
-  return { ctx, watcher, run, platform, refresh, timer }
+  return { ctx, watcher, run, platform, refresh, timer, holder }
 }
 
 export const register: Register = (on, options) => {
@@ -164,6 +173,13 @@ export const register: Register = (on, options) => {
       if (app) await close(app)
     }
     return next(e)
+  })
+
+  // /clear, a resume, a branch or a rewind binds a new session; once it is bound, give it the holder.
+  on('session.load', async ($, e, next) => {
+    const r = await next(e)
+    if (app && r.id !== undefined) await keepHolder($, app.holder)
+    return r
   })
 
   on('command.run', { command: 'pr-watch' }, async ($, e) => {

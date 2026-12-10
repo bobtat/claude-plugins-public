@@ -162,6 +162,66 @@ test('register: session.end for clear keeps the lock; for exit releases it', asy
   expect(lockOf(kv).released).toBe(true)
 })
 
+// $.state is the session's: /clear starts a new session with none of it, while the
+// module goes on in memory. A reload after that must still find the holder.
+function holderWrites(on: Parameters<typeof storeOver>[0]) {
+  const writes: string[] = []
+  let wiped = false
+  on('state.get', async (_$, e, next) => (e.key === 'holder' && wiped ? { value: { version: 0 } } : next(e)))
+  on('state.set', async (_$, e, next) => {
+    if (e.key !== 'holder') return next(e)
+    const value = (e.value as { value: string }).value
+    // A wiped slot stands at version 0, as a new session's does: a write at 0 lands there.
+    if (wiped) {
+      if (e.ifVersion !== undefined && e.ifVersion !== 0) return { value: { isSet: false, version: 0 } }
+      writes.push(value)
+      wiped = false
+      return { value: { isSet: true, version: 1 } }
+    }
+    const r = await next(e)
+    if ((r as { value?: { isSet?: boolean } }).value?.isSet === true) writes.push(value)
+    return r
+  })
+  return { writes, wipe: () => (wiped = true) }
+}
+
+// The session.load hook writes it at once, but the kit has no core for session.load,
+// so these drive the refresh that backs it up: any /pr-watch command, or the view timer.
+test('register: after /clear a command puts the holder into the new session', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  storeOver(on, kv)
+  desk(on)
+  const h = holderWrites(on)
+  await startSession($)
+  await command($, 'start')
+  const holder = lockOf(kv).holder
+  expect(h.writes).toEqual([holder])
+
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
+  h.wipe()
+  await command($, 'status')
+  await clock.settle()
+  expect(h.writes).toEqual([holder, holder])
+})
+
+test('register: the view timer puts back a holder the session lost', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  storeOver(on, kv)
+  desk(on)
+  const h = holderWrites(on)
+  await startSession($)
+  await command($, 'start')
+  const holder = lockOf(kv).holder
+  h.wipe()
+  await clock.advance(VIEW_MS)
+  expect(h.writes).toEqual([holder, holder])
+  // Present again: no further writes.
+  await clock.advance(VIEW_MS)
+  expect(h.writes).toEqual([holder, holder])
+})
+
 test('register: a reload resumes the lock with the same holder', async ($, on) => {
   const clock = mock.clock(on, { now: T0 })
   const holder = '0123456789abcdef'
