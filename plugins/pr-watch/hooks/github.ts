@@ -87,8 +87,43 @@ function who(author: unknown): { login: string; isBot: boolean } {
   return login ? { login, isBot: author.__typename === 'Bot' } : { login: 'ghost', isBot: false }
 }
 
+const QUOTED = /^[ \t]*>[ \t]?/
+
+// The quoted blocks of a comment, and the rest of it: the words its author wrote.
+function splitQuotes(body: string): { own: string; quotes: string[] } {
+  const own: string[] = []
+  const quotes: string[][] = []
+  let inQuote = false
+  for (const line of body.split(/\r\n|\r|\n/)) {
+    const quoted = QUOTED.test(line)
+    if (!quoted) own.push(line)
+    else if (inQuote) quotes[quotes.length - 1]!.push(line.replace(QUOTED, ''))
+    else quotes.push([line.replace(QUOTED, '')])
+    inQuote = quoted
+  }
+  return { own: own.join('\n'), quotes: quotes.map((q) => q.join('\n')) }
+}
+
+// GitHub rewrites a selection's markdown when it quotes it, so only the words are compared.
+const wordsOf = (text: string): string => (text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).join(' ')
+
+interface Said { author: string; at: string; words: string }
+
+// Null unless exactly one person's earlier comment holds the quote: a wrong guess would hide feedback.
+function quotedAuthor(quote: string, before: string, said: Said[]): string | null {
+  const words = wordsOf(splitQuotes(quote).own)
+  if (words === '') return null
+  const authors = new Set(said.filter((c) => c.at <= before && ` ${c.words} `.includes(` ${words} `)).map((c) => c.author.toLowerCase()))
+  return authors.size === 1 ? [...authors][0]! : null
+}
+
+function answers(body: string, at: string, said: Said[]): string[] {
+  const { own, quotes } = splitQuotes(body)
+  const quoted = quotes.map((q) => quotedAuthor(q, at, said)).filter((a): a is string => a !== null)
+  return [...new Set([...mentions(own), ...quoted])]
+}
+
 function mentions(body: string): string[] {
-  if (/^[ \t]*>/m.test(body)) return ['*quote*']
   const found = new Set<string>()
   // A login never ends in `_` or `-`, so markdown around a mention (`_@bob_`) is not part of it.
   for (const m of body.matchAll(/(?<![A-Za-z0-9])@([A-Za-z0-9_-]+)/g)) found.add(m[1]!.replace(/[_-]+$/, '').toLowerCase())
@@ -121,6 +156,8 @@ function parseNode(host: string, me: string, node: Json): PrSnapshot {
     if (c.total > c.nodes.length) isTruncated = true
   }
   const comments: CommentRef[] = []
+  const said: Said[] = []
+  const mine: { ref: CommentRef; body: string }[] = []
 
   const threads = connection(node.reviewThreads)
   note(threads)
@@ -141,7 +178,10 @@ function parseNode(host: string, me: string, node: Json): PrSnapshot {
     const at = str(c.publishedAt) ?? need(str(c.createdAt))
     const author = who(c.author)
     const body = str(c.body) ?? ''
-    comments.push({ id: need(str(c.id)), isBot: author.isBot, author: author.login, at, updatedAt: str(c.updatedAt) ?? at, threadId: null, isResolved: false, answersAuthors: sameLogin(author.login, me) ? mentions(body) : [] })
+    const ref: CommentRef = { id: need(str(c.id)), isBot: author.isBot, author: author.login, at, updatedAt: str(c.updatedAt) ?? at, threadId: null, isResolved: false, answersAuthors: [] }
+    comments.push(ref)
+    if (sameLogin(author.login, me)) mine.push({ ref, body })
+    else said.push({ author: author.login, at, words: wordsOf(splitQuotes(body).own) })
   }
 
   const reviews = connection(node.reviews)
@@ -154,10 +194,13 @@ function parseNode(host: string, me: string, node: Json): PrSnapshot {
     const rState = str(r.state) ?? ''
     if (submittedAt && REVIEW_BODY_STATES.includes(rState) && body.trim() !== '') {
       comments.push({ id: need(str(r.id)), isBot: author.isBot, author: author.login, at: submittedAt, updatedAt: submittedAt, threadId: null, isResolved: false, answersAuthors: [] })
+      if (!sameLogin(author.login, me)) said.push({ author: author.login, at: submittedAt, words: wordsOf(splitQuotes(body).own) })
     }
     const hasContent = body.trim() !== '' || (isObject(r.comments) && typeof r.comments.totalCount === 'number' && r.comments.totalCount > 0)
     if (submittedAt && hasContent && !sameLogin(author.login, me) && (lastReviewAt === null || submittedAt > lastReviewAt)) lastReviewAt = submittedAt
   }
+
+  for (const { ref, body } of mine) ref.answersAuthors = answers(body, ref.at, said)
 
   const decision = DECISIONS.find((d) => d === node.reviewDecision) ?? null
   let changesRequestedBy: string | null = null
