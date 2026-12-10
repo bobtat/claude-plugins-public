@@ -1,11 +1,13 @@
 import { fingerprint, isWatched } from './config'
 import type { Config } from './config'
 import type { Lookup } from './github'
-import type { CommentRef, Item, ItemKind, PrKey, PrRecord, PrSnapshot, Request, WatchState } from './types'
+import type { CommentRef, Hold, Item, ItemKind, PrKey, PrRecord, PrSnapshot, Request, WatchState } from './types'
 
 const MINUTE = 60_000
 const DAY = 24 * 60 * MINUTE
 const CLOSED_KEPT = 7 * DAY
+const AWAY_AT_LEAST = 15 * MINUTE
+const CATCH_UP = 3 * DAY
 const LOOKUP_GIVE_UP = 7 * DAY
 const ENTRY_BACKSTOP = 30 * DAY
 const TITLE_MAX = 200
@@ -107,17 +109,17 @@ function seenSet(seen: string | undefined): Set<string> {
 function makeItems(pr: PrKey, old: Item[], now: number) {
   const since = new Map(old.map((i) => [i.id, i.since]))
   const out: Item[] = []
-  const add = (kind: ItemKind, anchor: string, reason: string, commentIds: string[] = []) => {
+  const add = (kind: ItemKind, anchor: string, reason: string, commentIds: string[] = [], hold?: Hold) => {
     const id = itemId(kind, pr, anchor)
-    out.push({ id, pr, kind, reason, anchor, commentIds, since: since.get(id) ?? now })
+    out.push({ id, pr, kind, reason, anchor, commentIds, since: since.get(id) ?? now, ...(hold && { hold }) })
   }
   return { out, add }
 }
 
 function commentItems(
   snap: PrSnapshot, rec: PrRecord | undefined, acting: string[], fresh: boolean, old: Item[], me: string, cfg: Config, now: number,
-  add: (kind: ItemKind, anchor: string, reason: string, commentIds: string[]) => void,
-): { seen: string; resolved: Record<string, string>; moved: ItemKind[] } {
+  add: (kind: ItemKind, anchor: string, reason: string, commentIds: string[], hold?: Hold) => void,
+): { seen: string; atStart: string; resolved: Record<string, string>; moved: ItemKind[] } {
   const ix = indexOf(snap, rec, me)
   const resolved: Record<string, string> = {}
   for (const thread of ix.resolvedUpTo.keys()) {
@@ -134,15 +136,39 @@ function commentItems(
 
   if (fresh) {
     if (open.length > 0) add('pending-at-start', newest(open).id, commentsReason(open), newestIds(open))
-    return { seen: [...prints.values()].join(''), resolved, moved: [] }
+    return { seen: [...prints.values()].join(''), atStart: open.map((c) => prints.get(c)!).join(''), resolved, moved: [] }
   }
 
   const prevSeen = seenSet(rec?.seen)
   const isNew = (c: CommentRef) => !prevSeen.has(prints.get(c)!)
+  const pendingIds = new Set(byKind.get('pending-at-start')?.commentIds ?? [])
+  let wasAtStart: (c: CommentRef) => boolean
+  if (typeof rec?.atStart === 'string') {
+    const stored = seenSet(rec.atStart)
+    wasAtStart = (c) => stored.has(prints.get(c)!)
+  } else {
+    // Stored before this was kept: whatever no item claims is left alone.
+    const claimed = new Set([...(byKind.get('feedback')?.commentIds ?? []), ...(byKind.get('untrusted-comment')?.commentIds ?? [])])
+    wasAtStart = (c) => !isNew(c) && (pendingIds.has(c.id) || !claimed.has(c.id))
+  }
+  const atStart = new Set(others.filter(wasAtStart))
+
+  // While nothing was watching, the person may have answered or pushed a fix themselves.
+  const gap = rec === undefined ? 0 : now - rec.readAt
+  const away = gap > Math.max(AWAY_AT_LEAST, 3 * cfg.pollMinutes * MINUTE)
+  const holdFor = (joining: CommentRef[]): Hold | undefined => {
+    if (!away || joining.length === 0) return undefined
+    if (gap > CATCH_UP) return 'stopped-long'
+    const moved = rec !== undefined && rec.headSha !== snap.headSha
+    const first = joining.reduce((a, c) => (c.at < a ? c.at : a), joining[0]!.at)
+    return moved || snap.comments.some((c) => sameLogin(c.author, me) && c.at > first) ? 'maybe-handled' : undefined
+  }
+
   const trusted = new Set(others.filter((c) => isTrusted(acting, c.author, cfg)))
   const newTrusted = others.filter((c) => trusted.has(c) && isNew(c))
   let held = false
-  if (newTrusted.length > 0) {
+  // After a gap nothing waits, or a later poll would join it with the gap forgotten.
+  if (newTrusted.length > 0 && !away) {
     const last = Date.parse(newest(newTrusted).at)
     const review = snap.lastReviewAt === null ? NaN : Date.parse(snap.lastReviewAt)
     held = now - last < cfg.quietMinutes * MINUTE && !(review >= last)
@@ -167,17 +193,19 @@ function commentItems(
     if (ids.length === 0) return
     // An item keeps its id until a comment joins it, so answering part of it never re-raises it.
     const anchor = added.length > 0 ? newest(added).id : prevItem?.anchor ?? newest(ids).id
-    if (added.length === 0 && !prevItem) moved.push(kind)
-    add(kind, anchor, commentsReason(ids), newestIds(ids))
+    const isMove = added.length === 0 && !prevItem
+    if (isMove) moved.push(kind)
+    const source = isMove ? byKind.get(kind === 'feedback' ? 'untrusted-comment' : 'feedback') : prevItem
+    add(kind, anchor, commentsReason(ids), newestIds(ids), source?.hold ?? holdFor(added))
   }
-  const openTrusted = open.filter((c) => trusted.has(c))
-  const openOthers = open.filter((c) => !trusted.has(c))
+  const openTrusted = open.filter((c) => trusted.has(c) && !atStart.has(c))
+  const openOthers = open.filter((c) => !trusted.has(c) && !atStart.has(c))
   carry('feedback', openTrusted, held ? [] : openTrusted.filter(isNew))
   carry('untrusted-comment', openOthers, openOthers.filter(isNew))
-  carry('pending-at-start', open, [], new Set(byKind.get('pending-at-start')?.commentIds ?? []))
+  carry('pending-at-start', open, [], pendingIds)
 
   const kept = held ? others.filter((c) => !(trusted.has(c) && isNew(c))) : others
-  return { seen: kept.map((c) => prints.get(c)!).join(''), resolved, moved }
+  return { seen: kept.map((c) => prints.get(c)!).join(''), atStart: others.filter((c) => atStart.has(c)).map((c) => prints.get(c)!).join(''), resolved, moved }
 }
 
 // Who counts is kept once learned, so a reviewer stays trusted after their review request is gone.
@@ -194,7 +222,7 @@ function openPr(
   const live = old.filter((i) => i.kind !== 'merged' && i.kind !== 'closed')
   const { out, add } = makeItems(snap.key, live, now)
   const acting = actingOf(rec, snap, learned, me)
-  const { seen, resolved, moved } = commentItems(snap, rec, acting, fresh, live, me, cfg, now, add)
+  const { seen, atStart, resolved, moved } = commentItems(snap, rec, acting, fresh, live, me, cfg, now, add)
 
   const sha = snap.headSha
   const keepSameHead = (kind: ItemKind) => {
@@ -224,7 +252,7 @@ function openPr(
     mergeable: snap.mergeable, decision: snap.decision, checks: snap.checks,
     seen, resolved, isTruncated: snap.isTruncated,
     firstSeen: rec?.firstSeen ?? now, closedAt: null, lookupFailedSince: null,
-    acting, atStart: rec?.atStart ?? '', readAt: now,
+    acting, atStart, readAt: now,
   }
   return { record, items: out, moved: out.filter((i) => moved.includes(i.kind)).map((i) => i.id) }
 }

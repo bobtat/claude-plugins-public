@@ -18,8 +18,10 @@ const poll = (prev: WatchState, prs: PrSnapshot[], o: PollOpts = {}) =>
   nextState(prev, o.host ?? HOST, 'me', prs, o.missing ?? {}, o.config ?? cfg, o.now ?? T0, o.learned)
 
 // The host has started and the PR is known, with no comments yet.
-const primed = (over: Partial<PrSnapshot> = {}): WatchState =>
-  poll(emptyState(), [snapshot({ ...over, comments: [] })], { now: T0 - 60 * MIN }).state
+const primed = (over: Partial<PrSnapshot> = {}): WatchState => {
+  const s = poll(emptyState(), [snapshot({ ...over, comments: [] })], { now: T0 - 60 * MIN }).state
+  return { ...s, prs: Object.fromEntries(Object.entries(s.prs).map(([k, r]) => [k, { ...r, readAt: T0 - MIN }])) }
+}
 
 const itemsOf = (s: WatchState, kind?: string): Item[] => s.items.filter((i) => kind === undefined || i.kind === kind)
 const fp = (c: CommentRef) => fingerprint(c.id, c.updatedAt)
@@ -219,7 +221,7 @@ test('my reply to an old thread does not end the quiet window', () => {
     comment('a1', 'alice', 5, { threadId: 't2' }),
     comment('m1', 'me', 1, { threadId: 't1' }),
   ]
-  const s0 = poll(primed(trusted), [snapshot({ ...trusted, comments: [comments[0]!] })], { now: T0 - 30 * MIN }).state
+  const s0 = poll(primed(trusted), [snapshot({ ...trusted, comments: [comments[0]!] })], { now: T0 - 10 * MIN }).state
   const { state } = poll(s0, [snapshot({ ...trusted, comments })])
   expect(itemsOf(state, 'feedback')).toEqual([])
   expect(seenHas(state, comments[1]!)).toBe(false)
@@ -678,4 +680,113 @@ test('a comment whose author becomes trusted moves to feedback without a new not
   expect(s3.raised).toEqual([])
   const s4 = poll(s3.state, [snapshot({ comments: [c, comment('c2', 'alice', 15)] })])
   expect(s4.raised.map((i) => [i.kind, i.commentIds])).toEqual([['feedback', ['c1', 'c2']]])
+})
+
+// `state` as it would stand had every PR last been read `ago` ms before T0.
+const readAgo = (state: WatchState, ago: number): WatchState => ({
+  ...state, prs: Object.fromEntries(Object.entries(state.prs).map(([k, r]) => [k, { ...r, readAt: T0 - ago }])),
+})
+const FULL = Array.from({ length: 60 }, (_, i) => comment(`old${i}`, 'alice', 500 - i))
+const LATER = Array.from({ length: 55 }, (_, i) => comment(`new${i}`, 'alice', 200 - i))
+
+test('a full feedback item never takes in comments from before the start', () => {
+  const s1 = poll(emptyState(), [snapshot({ ...trusted, comments: FULL })], { now: T0 - 300 * MIN }).state
+  expect(itemsOf(s1, 'pending-at-start')).toHaveLength(1)
+  let s = readAgo(s1, MIN)
+  for (let i = 0; i < 3; i++) {
+    s = poll(s, [snapshot({ ...trusted, comments: [...FULL, ...LATER] })]).state
+    const ids = itemsOf(s, 'feedback')[0]!.commentIds
+    expect(ids).toHaveLength(50)
+    expect(ids.every((id) => id.startsWith('new'))).toBe(true)
+  }
+  // Answering the newest lets older ones into the list, but none from before the start.
+  const answered = comment('mine', 'me', 1, { answersAuthors: [] })
+  const threaded = LATER.map((c, i) => (i >= 10 ? { ...c, threadId: 't' } : c))
+  s = poll(s, [snapshot({ ...trusted, comments: [...FULL, ...threaded, { ...answered, threadId: 't' }] })]).state
+  expect(itemsOf(s, 'feedback')[0]!.commentIds.every((id) => id.startsWith('new'))).toBe(true)
+})
+
+test('dismissing pending-at-start does not let its comments into feedback later', () => {
+  const s1 = poll(emptyState(), [snapshot({ ...trusted, comments: FULL })], { now: T0 - 300 * MIN }).state
+  const gone = applyDismiss(s1, { kind: 'dismiss', pr: KEY, itemIds: s1.items.map((i) => i.id), at: T0 }, T0)
+  // Until the second poll the item is not yet full, and only a full one reaches back.
+  let s2 = poll(readAgo(gone, MIN), [snapshot({ ...trusted, comments: [...FULL, ...LATER] })]).state
+  s2 = poll(s2, [snapshot({ ...trusted, comments: [...FULL, ...LATER, comment('new-last', 'alice', 20, { threadId: 't' }), comment('mine', 'me', 1, { threadId: 't' })] })]).state
+  const answered = LATER.map((c, i) => (i >= 20 ? { ...c, threadId: 't2' } : c))
+  s2 = poll(s2, [snapshot({ ...trusted, comments: [...FULL, ...answered, comment('m2', 'me', 1, { threadId: 't2' })] })]).state
+  expect(itemsOf(s2, 'feedback')[0]!.commentIds.every((id) => id.startsWith('new'))).toBe(true)
+})
+
+test('an edited at-start comment is new feedback', () => {
+  const s1 = poll(emptyState(), [snapshot({ ...trusted, comments: [comment('c1', 'alice', 90)] })], { now: T0 - 60 * MIN }).state
+  const edited = comment('c1', 'alice', 90, { updatedAt: iso(T0 - 20 * MIN) })
+  const { state } = poll(readAgo(s1, MIN), [snapshot({ ...trusted, comments: [edited] })])
+  expect(itemsOf(state, 'feedback').map((i) => i.commentIds)).toEqual([['c1']])
+})
+
+test('at-start prints are kept while the comment is fetched and dropped after', () => {
+  const c1 = comment('c1', 'alice', 90)
+  const c2 = comment('c2', 'bob', 80)
+  const s1 = poll(emptyState(), [snapshot({ comments: [c1, c2] })]).state
+  expect(s1.prs[KEY]!.atStart).toBe(fp(c1) + fp(c2))
+  expect(poll(s1, [snapshot({ comments: [c2] })]).state.prs[KEY]!.atStart).toBe(fp(c2))
+})
+
+test('a migrated record treats seen comments outside feedback as at start', () => {
+  const c1 = comment('c1', 'alice', 90)
+  const c2 = comment('c2', 'alice', 60)
+  const s0 = poll(emptyState(), [snapshot({ ...trusted, comments: [c1] })], { now: T0 - 80 * MIN }).state
+  const s1 = poll(readAgo(s0, 61 * MIN), [snapshot({ ...trusted, comments: [c1, c2] })], { now: T0 - 40 * MIN }).state
+  const old = { ...s1, prs: { [KEY]: { ...s1.prs[KEY]!, atStart: null } } }
+  const s2 = poll(readAgo(old, MIN), [snapshot({ ...trusted, comments: [c1, c2] })]).state
+  expect(s2.prs[KEY]!.atStart).toBe(fp(c1))
+  expect(itemsOf(s2, 'feedback')[0]!.commentIds).toEqual(['c2'])
+})
+
+const HOURS2 = 120 * MIN
+const awayPoll = (over: Partial<PrSnapshot>, ago = HOURS2) =>
+  itemsOf(poll(readAgo(primed(trusted), ago), [snapshot({ ...trusted, comments: [comment('c1', 'alice', 30)], ...over })]).state, 'feedback')[0]
+
+test('after a gap, feedback on a moved head is maybe-handled', () => {
+  expect(awayPoll({ headSha: 'bbb222' })!.hold).toBe('maybe-handled')
+})
+
+test('after a gap, feedback older than a comment of mine is maybe-handled', () => {
+  const mine = comment('m1', 'me', 10, { threadId: 't9' })
+  expect(awayPoll({ comments: [comment('c1', 'alice', 30), mine] })!.hold).toBe('maybe-handled')
+  const before = comment('m1', 'me', 40, { threadId: 't9' })
+  expect(awayPoll({ comments: [comment('c1', 'alice', 30), before] })!.hold).toBeUndefined()
+})
+
+test('after a gap, untouched feedback has no hold', () => {
+  expect(awayPoll({})!.hold).toBeUndefined()
+  expect('hold' in awayPoll({})!).toBe(false)
+})
+
+test('a gap over 3 days is stopped-long', () => {
+  expect(awayPoll({}, 3 * DAY + MIN)!.hold).toBe('stopped-long')
+  expect(awayPoll({}, 3 * DAY)!.hold).toBeUndefined()
+})
+
+test('with no gap a moved head sets no hold', () => {
+  expect(awayPoll({ headSha: 'bbb222' }, 15 * MIN)!.hold).toBeUndefined()
+  expect(awayPoll({ headSha: 'bbb222' }, 15 * MIN + 1)!.hold).toBe('maybe-handled')
+})
+
+test('a hold stays when another comment joins the item, and when polls go on', () => {
+  const s1 = poll(readAgo(primed(trusted), HOURS2), [snapshot({ ...trusted, headSha: 'bbb222', comments: [comment('c1', 'alice', 30)] })]).state
+  const s2 = poll(s1, [snapshot({ ...trusted, headSha: 'bbb222', comments: [comment('c1', 'alice', 30), comment('c2', 'alice', 20)] })]).state
+  expect(itemsOf(s2, 'feedback').map((i) => [i.commentIds, i.hold])).toEqual([[['c1', 'c2'], 'maybe-handled']])
+  const s3 = poll(s2, [snapshot({ ...trusted, headSha: 'bbb222', comments: [comment('c1', 'alice', 30), comment('c2', 'alice', 20)] })]).state
+  expect(itemsOf(s3, 'feedback')[0]!.hold).toBe('maybe-handled')
+})
+
+test('a hold moves with comments whose author becomes trusted', () => {
+  const s1 = poll(readAgo(primed(), HOURS2), [snapshot({ headSha: 'bbb222', comments: [comment('c1', 'alice', 30)] })]).state
+  const s2 = poll(s1, [snapshot({ ...trusted, headSha: 'bbb222', comments: [comment('c1', 'alice', 30)] })]).state
+  expect(itemsOf(s2).map((i) => [i.kind, i.hold])).toEqual([['feedback', 'maybe-handled']])
+})
+
+test('after a gap the quiet window does not delay feedback', () => {
+  expect(awayPoll({ headSha: 'bbb222', comments: [comment('c1', 'alice', 1)] })!.hold).toBe('maybe-handled')
 })
