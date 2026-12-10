@@ -23,8 +23,8 @@ const MIN_POLL_MINUTES = 2
 const MAX_POLL_MINUTES = 24 * 60
 const DEFAULT_QUIET_MINUTES = 10
 const DEFAULT_TEAM_LIMIT = 10
-// One page of members, so a larger limit could not be checked with one call.
-const MAX_TEAM_LIMIT = 100
+// GitHub gives 100 members at most in one call, so a larger limit could not be told from a larger team.
+const MAX_TEAM_LIMIT = 99
 
 const ALLOWED = /^[A-Za-z0-9._/#-]+$/
 // Tested before lower-casing, which maps a few non-ASCII letters (the Kelvin sign) to ASCII.

@@ -167,7 +167,7 @@ test('parseConfig keeps only host names made of letters, digits, dots and dashes
 
 test('parseConfig reads teamExpansionLimit and rebaseApproved', () => {
   const limit = (v: unknown) => parseConfig({ teamExpansionLimit: v } as Parameters<typeof parseConfig>[0]).teamExpansionLimit
-  expect(['x', -1, 1000, '7', 3.9].map(limit)).toEqual([10, 0, 100, 7, 3])
+  expect(['x', -1, 1000, '7', 3.9].map(limit)).toEqual([10, 0, 99, 7, 3])
   expect(parseConfig({ rebaseApproved: 'false' }).rebaseApproved).toBe(false)
   expect(parseConfig({ rebaseApproved: false }).rebaseApproved).toBe(false)
   expect(parseConfig({ rebaseApproved: 'x' }).rebaseApproved).toBe(true)

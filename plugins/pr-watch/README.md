@@ -97,7 +97,7 @@ Set in `/config` under `pr-watch`.
 | `exclude` | empty | Never watch these, written as for `include` |
 | `includeDrafts` | off | Watch draft pull requests too |
 | `trustedReviewers` | empty | Logins whose comments are treated as feedback to act on. Reviewers you asked, and code owners, count without being listed |
-| `teamExpansionLimit` | 10 | A team asked to review counts as trusted reviewers only if it has at most this many members (0 to 100; 0 counts no team) |
+| `teamExpansionLimit` | 10 | A team asked to review counts as trusted reviewers only if it has at most this many members (0 to 99; 0 counts no team) |
 | `rebaseApproved` | on | Whether a conflict on an approved PR is marked `[auto]` |
 | `pollMinutes` | 5 | How often to ask GitHub for changes (at least 2, at most 1440: one day) |
 | `quietMinutes` | 10 | How long a pull request must stay unchanged before a new item for it is raised |
