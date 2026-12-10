@@ -69,9 +69,22 @@ Whole-line states:
 | `PR watch: another session took over` | This session lost the watch to another one |
 | `PR watch: can't save state` | The store refused a write |
 | `PR watch: state is from a newer pr-watch` | A later version of pr-watch saved the list; this one leaves it alone and does not poll. Update pr-watch |
+| `PR watch: poll failed while polling` | Something unexpected ended the last poll; the next one tries again |
 
-Comments from a login that is not in `trustedReviewers` are raised as "untrusted comment", so
-a stranger's comment is never presented as feedback to act on.
+### Whose comments count
+
+A comment is raised as feedback when its author is someone you asked to review the PR, a code
+owner GitHub asked to review it, a member of a small team asked to review it (see
+`teamExpansionLimit`), or listed in `trustedReviewers`. Anyone else's is raised as "untrusted
+comment", so a stranger's comment is never presented as feedback to act on. Seeing teams needs
+the `read:org` scope: `gh auth refresh --hostname github.com --scopes read:org`.
+
+### What `[auto]` means
+
+The panel marks an item `[auto]` when a later version of pr-watch would handle it by itself.
+**Nothing is handled yet**: every item still needs you. An item that would stay yours for a
+reason that is not obvious shows it, for example `feedback (possibly handled by you)` when you
+pushed or replied while nothing was watching.
 
 ## Settings
 
@@ -83,7 +96,9 @@ Set in `/config` under `pr-watch`.
 | `include` | empty | Watch only these owners (`acme`), repositories (`acme/api`) or pull requests (`acme/api#7`). Empty watches every PR you author |
 | `exclude` | empty | Never watch these, written as for `include` |
 | `includeDrafts` | off | Watch draft pull requests too |
-| `trustedReviewers` | empty | Logins whose comments are treated as feedback to act on. Comments from anyone else are raised as untrusted |
+| `trustedReviewers` | empty | Logins whose comments are treated as feedback to act on. Reviewers you asked, and code owners, count without being listed |
+| `teamExpansionLimit` | 10 | A team asked to review counts as trusted reviewers only if it has at most this many members (0 to 100; 0 counts no team) |
+| `rebaseApproved` | on | Whether a conflict on an approved PR is marked `[auto]` |
 | `pollMinutes` | 5 | How often to ask GitHub for changes (at least 2, at most 1440: one day) |
 | `quietMinutes` | 10 | How long a pull request must stay unchanged before a new item for it is raised |
 | `notify` | `on` | `on` sends a desktop notification when a pull request needs you; `off` sends none |
@@ -107,7 +122,8 @@ Set in `/config` under `pr-watch`.
 - **A host removed from `hosts`** has its PRs hidden, not deleted; adding the host back shows
   them again.
 - **PRs that leave the search but stay open** (for example in an archived repository) are
-  looked up at most once an hour, and at most 10 such lookups run per poll.
+  looked up at most once an hour, and at most 10 such lookups run per poll. The same holds for
+  asking who reviews each PR, which is also asked again after a push.
 - **The watch lock.** Closing the watcher session releases it. If Claude Code is killed, the
   lock goes stale and another session can start watching after 5 minutes.
 - **Managed policy.** If your organisation sets `allowManagedModsOnly`, user-installed mods are
