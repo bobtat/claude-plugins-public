@@ -132,6 +132,7 @@ export interface PrNodeInput {
   number: number; owner: string; repo: string; url: string; title: string
   isDraft: boolean; state: string; headRefName: string; headRefOid: string; baseRefName: string
   mergeable: string; reviewDecision: string | null
+  mergedBy: string | null                     // the merger's login; null when not merged
   rollup: string | null                       // statusCheckRollup state; null for no rollup
   reviews: object[]; reviewsTotal: number | null
   opinionated: object[]
@@ -145,7 +146,7 @@ export function prNode(over: Partial<PrNodeInput> = {}): object {
   const p: PrNodeInput = {
     number: 7, owner: 'acme', repo: 'api', url: 'https://github.com/acme/api/pull/7', title: 'Add a thing',
     isDraft: false, state: 'OPEN', headRefName: 'feature', headRefOid: 'abc123', baseRefName: 'main',
-    mergeable: 'MERGEABLE', reviewDecision: null, rollup: 'SUCCESS',
+    mergeable: 'MERGEABLE', reviewDecision: null, mergedBy: null, rollup: 'SUCCESS',
     reviews: [], reviewsTotal: null, opinionated: [], threads: [], threadsTotal: null, comments: [], commentsTotal: null,
     requests: [],
     ...over,
@@ -154,6 +155,7 @@ export function prNode(over: Partial<PrNodeInput> = {}): object {
     number: p.number, url: p.url, title: p.title, isDraft: p.isDraft, state: p.state,
     headRefName: p.headRefName, headRefOid: p.headRefOid, baseRefName: p.baseRefName,
     mergeable: p.mergeable, reviewDecision: p.reviewDecision,
+    mergedBy: p.mergedBy === null ? null : { login: p.mergedBy },
     repository: { name: p.repo, owner: { login: p.owner } },
     commits: { nodes: [{ commit: { statusCheckRollup: p.rollup === null ? null : { state: p.rollup } } }] },
     reviews: { totalCount: p.reviewsTotal ?? p.reviews.length, nodes: p.reviews },
@@ -192,7 +194,7 @@ export function snapshot(over: Partial<PrSnapshot> = {}): PrSnapshot {
     url: `https://${host}/${owner}/${repo}/pull/${number}`, title: 'Add a thing', isDraft: false, state: 'OPEN',
     headSha: 'aaa111', headRef: 'feature', baseRef: 'main',
     mergeable: 'MERGEABLE', decision: null, checks: 'PENDING',
-    comments: [], lastReviewAt: null, changesRequestedBy: null, requestedByMe: [], isTruncated: false,
+    comments: [], lastReviewAt: null, changesRequestedBy: null, requestedByMe: [], isTruncated: false, mergedByMe: false,
     ...over,
   }
 }

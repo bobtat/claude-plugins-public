@@ -4,13 +4,13 @@ import type { Clock, Kept, Kv, Notify, Run } from './deps'
 import {
   classifyGhError, loginArgv, parsePrState, parseSearch, partialDetail, prStateArgv, searchArgv, versionArgv,
 } from './github'
-import type { SearchResult } from './github'
+import type { Lookup, SearchResult } from './github'
 import { applyDismiss, nextState, prune } from './items'
 import {
   beat, clearRequests, HEARTBEAT_MS, isStale, ownsLock, peekLock, pendingRequests, readLock, readState, releaseLock,
   STALE_MS, takeLock, writeState,
 } from './store'
-import type { Health, HostError, HostErrorKind, Item, PrKey, PrRecord, PrSnapshot, PrState, WatchState } from './types'
+import type { Health, HostError, HostErrorKind, Item, PrKey, PrRecord, PrSnapshot, WatchState } from './types'
 import { safeLine } from './view'
 
 export interface WatcherDeps {
@@ -464,10 +464,10 @@ export class Watcher {
         && now - lookedAt(rec, now) >= LOOKUP_EVERY_MS)
       .sort((a, b) => lookedAt(a, now) - lookedAt(b, now) || (a.key < b.key ? -1 : 1))
       .slice(0, LOOKUPS_PER_POLL)
-    const missing: Record<PrKey, PrState | null> = {}
+    const missing: Record<PrKey, Lookup | null> = {}
     let limited: string | null = null
     for (const rec of due) {
-      const found = await this.lookUp(host, rec.owner, rec.repo, rec.number)
+      const found = await this.lookUp(host, me, rec.owner, rec.repo, rec.number)
       if (typeof found === 'object' && found !== null) {
         limited = found.detail
         break
@@ -490,7 +490,7 @@ export class Watcher {
   }
 
   // Null when the state could not be learned; a rate limit is told apart so the lookups stop.
-  private async lookUp(host: string, owner: string, repo: string, n: number): Promise<PrState | null | { detail: string }> {
+  private async lookUp(host: string, me: string, owner: string, repo: string, n: number): Promise<Lookup | null | { detail: string }> {
     // The number comes from the store and goes with -F, which reads a value starting with @ as a file.
     if (!Number.isSafeInteger(n) || n <= 0) return null
     let out: { exitCode: number; stdout: string; stderr: string }
@@ -499,7 +499,7 @@ export class Watcher {
     } catch {
       return null
     }
-    if (out.exitCode === 0) return parsePrState(out.stdout)
+    if (out.exitCode === 0) return parsePrState(out.stdout, me)
     return classifyGhError(out.exitCode, out.stderr, null) === 'rate-limit' ? { detail: `exit ${out.exitCode}` } : null
   }
 }

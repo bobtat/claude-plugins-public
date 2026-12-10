@@ -13,7 +13,7 @@ const HOST = 'github.com'
 const KEY = 'github.com/acme/api#7'
 const cfg: Config = { ...parseConfig({}), quietMinutes: 10 }
 
-type PollOpts = { now?: number; missing?: Record<string, PrState | null>; config?: Config; host?: string }
+type PollOpts = { now?: number; missing?: Record<string, PrState | 'MERGED_BY_ME' | null>; config?: Config; host?: string }
 const poll = (prev: WatchState, prs: PrSnapshot[], o: PollOpts = {}) =>
   nextState(prev, o.host ?? HOST, 'me', prs, o.missing ?? {}, o.config ?? cfg, o.now ?? T0)
 
@@ -504,6 +504,24 @@ test('reason never contains comment text or titles', () => {
     expect(r).not.toContain('Drop')
   }
   expect(first.items.find((i) => i.kind === 'pending-at-start')!.reason).toBe('6 comments from alice, bob, carol and 3 more')
+})
+
+test('a PR I merged myself leaves quietly with its items', () => {
+  const s = poll(primed({ checks: 'FAILURE' }), [snapshot({ checks: 'FAILURE', comments: [] })], { now: T0 }).state
+  expect(s.items.length).toBeGreaterThan(0)
+  const next = poll(s, [], { now: T0 + MIN, missing: { [KEY]: 'MERGED_BY_ME' } })
+  expect(next.raised).toEqual([])
+  expect(next.state.prs[KEY]).toBeUndefined()
+  expect(next.state.items.filter((i) => i.pr === KEY)).toEqual([])
+})
+
+test('a PR the search already shows merged by me leaves quietly too', () => {
+  const s = poll(primed({ checks: 'FAILURE' }), [snapshot({ checks: 'FAILURE', comments: [] })], { now: T0 }).state
+  const next = poll(s, [snapshot({ state: 'MERGED', mergedByMe: true })], { now: T0 + MIN })
+  expect(next.raised).toEqual([])
+  expect(next.state.prs[KEY]).toBeUndefined()
+  expect(next.state.items.filter((i) => i.pr === KEY)).toEqual([])
+  expect(poll(s, [snapshot({ state: 'MERGED' })], { now: T0 + MIN }).raised.map((i) => i.kind)).toEqual(['merged'])
 })
 
 test('a reason keeps an underscore in a login', () => {

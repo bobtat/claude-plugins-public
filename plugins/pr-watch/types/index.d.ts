@@ -25,6 +25,7 @@ export interface PrSnapshot {          // in memory only
   changesRequestedBy: string | null    // id of the CHANGES_REQUESTED review in latestOpinionatedReviews when the decision is CHANGES_REQUESTED
   requestedByMe: string[]
   isTruncated: boolean                 // a totalCount exceeded what was fetched
+  mergedByMe: boolean                  // MERGED, and the merger is the watched login
 }
 export interface PrRecord {            // stored, compact
   key: PrKey; host: string; owner: string; repo: string; number: number
