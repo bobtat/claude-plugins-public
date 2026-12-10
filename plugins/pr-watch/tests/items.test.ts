@@ -288,8 +288,6 @@ test('my comment mentioning @bob answers bob\'s earlier comment', () => {
   const comments = [comment('b1', 'Bob', 30), comment('c1', 'carol', 20), comment('m1', 'me', 10, { answersAuthors: ['bob'] })]
   const snap = snapshot({ comments })
   expect(answered(comments[0]!, snap, undefined, 'me')).toBe(true)
-  const quoted = snapshot({ comments: [comment('b1', 'bob', 30), comment('c1', 'carol', 20), comment('m1', 'Me', 10, { answersAuthors: ['*quote*'] })] })
-  expect(answered(quoted.comments[0]!, quoted, undefined, 'me')).toBe(true)
   const earlier = snapshot({ comments: [comment('m1', 'me', 40, { answersAuthors: ['bob'] }), comment('b1', 'bob', 30)] })
   expect(answered(earlier.comments[1]!, earlier, undefined, 'me')).toBe(false)
 })

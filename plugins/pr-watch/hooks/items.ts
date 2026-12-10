@@ -83,7 +83,7 @@ function answeredIn(ix: Index, c: CommentRef): boolean {
   const next = list[i + 1]
   if (next && sameLogin(next.author, ix.me)) return true
   const author = c.author.toLowerCase()
-  return ix.mineLoose.some((m) => m.i > i && (m.answers.includes(author) || m.answers.includes('*quote*')))
+  return ix.mineLoose.some((m) => m.i > i && m.answers.includes(author))
 }
 
 export function answered(c: CommentRef, snap: PrSnapshot, rec: PrRecord | undefined, me: string): boolean {

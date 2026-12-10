@@ -13,7 +13,7 @@ export interface CommentRef {          // in memory only
   updatedAt: string
   threadId: string | null              // review thread; null for issue comments and review bodies
   isResolved: boolean                  // the thread's state; false when threadId is null
-  answersAuthors: string[]             // for my issue comments only: logins @-mentioned, or ['*quote*'] when the body has a quote line; [] otherwise
+  answersAuthors: string[]             // for my issue comments only: logins @-mentioned or quoted; [] otherwise
 }
 export interface PrSnapshot {          // in memory only
   key: PrKey; host: string; owner: string; repo: string; number: number

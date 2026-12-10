@@ -216,12 +216,77 @@ test('parseSearch fills answersAuthors from my issue comments only', () => {
   ])
   const byId = Object.fromEntries(pr.comments.map((c) => [c.id, c.answersAuthors]))
   expect(byId.A).toEqual(['alice', 'bob-2'])
-  expect(byId.B).toEqual(['*quote*'])
+  expect(byId.B).toEqual([])
   expect(byId.C).toEqual([])
   expect(byId.D).toEqual([])
-  expect(byId.E).toEqual(['*quote*'])
+  expect(byId.E).toEqual([])
   expect(byId.TC).toEqual([])
   expect(JSON.stringify(pr)).not.toContain('thanks')
+})
+
+// What my newest comment answers, posted after `before` and ahead of `after`.
+const answersOf = (mine: string, before: [string, string][], after: [string, string][] = [], reviews: object[] = []) => {
+  const on = (day: number) => ({ publishedAt: `2026-01-${String(day).padStart(2, '0')}T00:00:00Z` })
+  const pr = only([
+    prNode({
+      comments: [
+        ...before.map(([login, body], i) => comment(`B${i}`, login, { body, ...on(i + 1) })),
+        comment('MINE', 'me', { body: mine, ...on(20) }),
+        ...after.map(([login, body], i) => comment(`A${i}`, login, { body, ...on(21 + i) })),
+      ],
+      reviews,
+    }),
+  ])
+  return pr.comments.find((c) => c.id === 'MINE')!.answersAuthors
+}
+const BOB: [string, string] = ['Bob', 'Please rename this function.\n\nIt reads badly.']
+const CAROL: [string, string] = ['carol', 'Why is the timeout 30 seconds?']
+
+test('a quote answers only the person quoted', () => {
+  expect(answersOf('> Why is the timeout 30 seconds?\n\nThe host is slow.', [BOB, CAROL])).toEqual(['carol'])
+  expect(answersOf('> Please rename this function.\r\n> \r\n> It reads badly.\r\n\r\nDone.', [BOB, CAROL])).toEqual(['bob'])
+})
+
+test('two quotes answer both people, beside anyone mentioned', () => {
+  const mine = '> Please rename this function.\n\nDone.\n\n> Why is the timeout 30 seconds?\n\nSlow host. @dave see above'
+  expect(answersOf(mine, [BOB, CAROL])).toEqual(['dave', 'bob', 'carol'])
+})
+
+test('a quote of part of a comment, or with its formatting changed, finds its author', () => {
+  expect(answersOf('>rename this function\nDone', [BOB, CAROL])).toEqual(['bob'])
+  expect(answersOf('> * _Please_  rename **this** function', [['bob', '- *Please* rename __this__\n  function'], CAROL])).toEqual(['bob'])
+  expect(answersOf('> Переименуйте функцию', [['bob', 'Переименуйте функцию!'], CAROL])).toEqual(['bob'])
+})
+
+test('a quote of a review body answers its author', () => {
+  const reviews = [review('R1', 'erin', 'COMMENTED', 'Needs a test.')]
+  expect(answersOf('> Needs a test.', [BOB], [], reviews)).toEqual(['erin'])
+})
+
+test('a quote that names no one person answers nobody', () => {
+  // Nobody wrote it, two people did, only a later comment holds it, it has no words, or only part of a word matches.
+  expect(answersOf('> something edited away', [BOB, CAROL])).toEqual([])
+  expect(answersOf('> Looks good', [['bob', 'Looks good'], ['carol', 'Looks good']])).toEqual([])
+  expect(answersOf('> Ship it', [BOB], [['carol', 'Ship it']])).toEqual([])
+  expect(answersOf('> 👍', [['bob', '👍']])).toEqual([])
+  expect(answersOf('> yes', [['bob', 'yesterday']])).toEqual([])
+})
+
+test('words quoted at second hand belong to whoever wrote them', () => {
+  const quotesBob: [string, string] = ['carol', '> Please rename this function.\n\nI agree with Bob.']
+  expect(answersOf('> Please rename this function.\n\nDone.', [BOB, quotesBob])).toEqual(['bob'])
+  expect(answersOf('> > Please rename this function.\n>\n> I agree with Bob.\n\nDone.', [BOB, quotesBob])).toEqual(['carol'])
+})
+
+test('a mention inside a quote is not mine, and my own words quoted answer nobody', () => {
+  expect(answersOf('> @dave look at this\n\nok', [['bob', '@dave look at this'], CAROL])).toEqual(['bob'])
+  expect(answersOf('> I said so', [BOB, ['me', 'I said so']])).toEqual([])
+})
+
+test('the words a quote is matched against are not kept', () => {
+  const pr = only([prNode({ comments: [comment('A', 'bob', { body: 'zebra crossing' }), comment('B', 'me', { body: '> zebra crossing' })] })])
+  expect(pr.comments[1]!.answersAuthors).toEqual(['bob'])
+  expect(JSON.stringify(pr)).not.toContain('zebra')
 })
 
 test('parseSearch takes changesRequestedBy from latestOpinionatedReviews', () => {
