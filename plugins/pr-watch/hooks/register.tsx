@@ -9,7 +9,7 @@ import { clockFrom, keptEvery, kvFrom, runFrom } from './deps'
 import type { Kept, Run } from './deps'
 import { emptyState } from './items'
 import { makeNotify } from './notify'
-import { hex16 } from './outbox'
+import { countUnconfirmed, hex16 } from './outbox'
 import { peekLock, peekStateOf } from './store'
 import type { PrWatchView } from './types'
 import { groups, openUrl, Panel, statusText, visible } from './view'
@@ -23,8 +23,8 @@ const MACHINE = /^[A-Za-z0-9._-]{1,64}$/
 // Change a tag when that value's fields change: a reload then reads what the
 // old code stored as absent instead of misreading it.
 const holderAtom = atom({ plugin: 'pr-watch', key: 'holder' } as const, '', { shape: 'holder-1' })
-const NO_VIEW: PrWatchView = { state: emptyState(), lock: null, health: null }
-const viewAtom = atom({ plugin: 'pr-watch', key: 'view' } as const, NO_VIEW, { shape: 'view-2' })
+const NO_VIEW: PrWatchView = { state: emptyState(), lock: null, health: null, unconfirmed: 0 }
+const viewAtom = atom({ plugin: 'pr-watch', key: 'view' } as const, NO_VIEW, { shape: 'view-3' })
 
 interface App { ctx: CommandContext; watcher: Watcher; run: Run; platform: string; refresh: () => Promise<void>; timer: Kept; holder: string }
 
@@ -100,9 +100,10 @@ async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Prom
         // The next refresh tries again.
       }
       const state = visible(stored.state, cfg.hosts)
+      const unconfirmed = await countUnconfirmed(kv, now)
       const health = isWatcher() ? watcher.health() : null
-      $.ui.status(statusText(state, lock, health, now, cfg.pollMinutes, stored.newer))
-      const view: PrWatchView = { state, lock, health }
+      $.ui.status(statusText(state, lock, health, now, cfg.pollMinutes, stored.newer, unconfirmed))
+      const view: PrWatchView = { state, lock, health, unconfirmed }
       // The heartbeat moves every minute and the panel does not show it.
       const json = JSON.stringify({ ...view, lock: lock && { ...lock, heartbeat: 0 } })
       if (json !== lastView) {
@@ -161,8 +162,8 @@ export const register: Register = (on, options) => {
     ended = false
     await $.command.register({
       name: 'pr-watch',
-      description: 'Watch the pull requests you author: start, stop, status, dismiss <owner/repo#N>, reply <owner/repo#N> post:<text>, setup',
-      argumentHint: '[start|stop|status|dismiss <ref>|reply <ref> post:<text>|setup]',
+      description: 'Watch the pull requests you author: start, stop, status, dismiss <owner/repo#N>, reply <owner/repo#N> post:<text>, replies, setup',
+      argumentHint: '[start|stop|status|dismiss <ref>|reply <ref> post:<text>|replies|setup]',
     })
     booting ??= attempt(() => boot($, cfg, () => ended), null)
     app = await booting

@@ -1,11 +1,11 @@
 import type { Config } from './config'
 import type { Kv, Notify, Run } from './deps'
 import { authArgv, loginArgv, orgsArgv, parseSearch, searchArgv } from './github'
-import { newPost, readPlaces, sendPost } from './outbox'
+import { checkPost, countUnconfirmed, isSending, listPosts, newPost, readPlaces, sendPost } from './outbox'
 import { scanText } from './scan'
 import { addRequest, isStale, peekLock, peekState, peekStateOf } from './store'
 import type { PrRecord, WatchState } from './types'
-import { safeLine, statusText, visible } from './view'
+import { INVISIBLE, safeLine, statusText, visible } from './view'
 import type { Watcher } from './watcher'
 
 export interface CommandContext {
@@ -18,7 +18,7 @@ export interface CommandContext {
   ask: (question: string, options: string[]) => Promise<string | null>   // null: dismissed
 }
 
-const USAGE = 'Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | setup'
+const USAGE = 'Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear] | setup'
 const REPLY_USAGE = 'Usage: /pr-watch reply <owner/repo#N | #N> post:<your text>'
 const MAX_REPLY = 20_000
 const DONT_POST = "Don't post"
@@ -38,6 +38,10 @@ export async function runCommand(args: string, ctx: CommandContext): Promise<str
     case 'dismiss': return rest.length === 1 ? dismiss(rest[0]!, ctx) : USAGE
     // Not split on spaces: the text is posted as it was typed.
     case 'reply': return reply(args.trim(), ctx)
+    case 'replies':
+      if (rest.length > 1 || (rest.length === 1 && rest[0] !== 'clear')) return USAGE
+      if (!ctx.isTyped) return '/pr-watch replies works only when you type it in Claude Code.'
+      return rest.length === 1 ? clearReplies(ctx) : replies(ctx)
     case 'setup': return setup(ctx)
     default: return USAGE
   }
@@ -47,7 +51,7 @@ async function status(ctx: CommandContext): Promise<string> {
   ctx.openPanel()
   const [{ state, newer }, lock, now] = await Promise.all([peekStateOf(ctx.kv), peekLock(ctx.kv), ctx.now()])
   const health = ctx.isWatcher() ? ctx.watcher.health() : null
-  const text = statusText(visible(state, ctx.cfg.hosts), lock, health, now, ctx.cfg.pollMinutes, newer)
+  const text = statusText(visible(state, ctx.cfg.hosts), lock, health, now, ctx.cfg.pollMinutes, newer, await countUnconfirmed(ctx.kv, now))
   return text ?? 'Not watching anything yet.'
 }
 
@@ -110,6 +114,49 @@ async function reply(args: string, ctx: CommandContext): Promise<string> {
     case 'duplicate': return 'That same reply is already on its way or unconfirmed; /pr-watch replies shows it.'
     case 'not-saved': return "Couldn't save the reply first, so nothing was posted."
   }
+}
+
+type Kept = Awaited<ReturnType<typeof listPosts>>[number]
+const CANT_CHECK = "couldn't check; try again later."
+
+async function replies(ctx: CommandContext): Promise<string> {
+  const now = await ctx.now()
+  const posts = await listPosts(ctx.kv)
+  if (posts.length === 0) return 'No unconfirmed replies.'
+  const found = await Promise.all(posts.map((kept) => checkReply(kept, now, ctx)))
+  const lines = posts.map(({ post }, i) => `${safeLine(post.pr.slice(post.host.length + 1), 80)}: ${found[i]!.says}`)
+  if (found.some((f) => f.isMissing)) lines.push('/pr-watch replies clear removes the ones that were not posted.')
+  return lines.join('\n')
+}
+
+async function checkReply({ key, version, post }: Kept, now: number, ctx: CommandContext): Promise<{ says: string; isMissing: boolean }> {
+  const says = (text: string, isMissing = false) => ({ says: text, isMissing })
+  if (isSending(post, now)) return says('still being sent.')
+  if (!ctx.cfg.hosts.some((h) => h.toLowerCase() === post.host)) return says(CANT_CHECK)
+  const looked = await checkPost(ctx.run, post)
+  if (looked === null) return says(CANT_CHECK)
+  try {
+    if (looked.found) await ctx.kv.del(key, version)
+    // Changed since it was read: another session may be sending it again.
+    else if (!post.isMissing && !(await ctx.kv.set(key, { ...post, isMissing: true }, version)).isSet) return says(CANT_CHECK)
+  } catch {
+    // What GitHub said still stands; the next check records it.
+  }
+  if (looked.found) return says(looked.url === null ? 'it was posted.' : `it was posted: ${looked.url}`)
+  return says(['it was not posted. Your text:', ...ownText(post.text)].join('\n'), true)
+}
+
+// Whole and with its indents, since this may be the only copy left.
+const ownText = (text: string): string[] =>
+  text.split('\n').map((line) => `  ${line.replace(/\t/g, '    ').replace(INVISIBLE, '')}`)
+
+async function clearReplies(ctx: CommandContext): Promise<string> {
+  let removed = 0
+  for (const { key, version, post } of await listPosts(ctx.kv)) {
+    if (post.isMissing && await ctx.kv.del(key, version)) removed++
+  }
+  if (removed === 0) return 'Nothing to remove.'
+  return `Removed ${removed} ${removed === 1 ? 'reply' : 'replies'}.`
 }
 
 async function dismiss(ref: string, ctx: CommandContext): Promise<string> {
