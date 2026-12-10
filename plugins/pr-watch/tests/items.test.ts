@@ -13,9 +13,9 @@ const HOST = 'github.com'
 const KEY = 'github.com/acme/api#7'
 const cfg: Config = { ...parseConfig({}), quietMinutes: 10 }
 
-type PollOpts = { now?: number; missing?: Record<string, PrState | 'MERGED_BY_ME' | null>; config?: Config; host?: string }
+type PollOpts = { now?: number; missing?: Record<string, PrState | 'MERGED_BY_ME' | null>; config?: Config; host?: string; learned?: Record<string, string[]> }
 const poll = (prev: WatchState, prs: PrSnapshot[], o: PollOpts = {}) =>
-  nextState(prev, o.host ?? HOST, 'me', prs, o.missing ?? {}, o.config ?? cfg, o.now ?? T0)
+  nextState(prev, o.host ?? HOST, 'me', prs, o.missing ?? {}, o.config ?? cfg, o.now ?? T0, o.learned)
 
 // The host has started and the PR is known, with no comments yet.
 const primed = (over: Partial<PrSnapshot> = {}): WatchState =>
@@ -44,10 +44,9 @@ test('itemId joins kind, PR key and anchor', () => {
 })
 
 test('isTrusted takes requested reviewers and trustedReviewers, case-insensitively', () => {
-  const snap = snapshot({ requestedByMe: ['alice'] })
-  expect(isTrusted(snap, 'Alice', cfg)).toBe(true)
-  expect(isTrusted(snap, 'bob', cfg)).toBe(false)
-  expect(isTrusted(snap, 'BOB', { ...cfg, trustedReviewers: ['Bob'] })).toBe(true)
+  expect(isTrusted(['alice'], 'Alice', cfg)).toBe(true)
+  expect(isTrusted(['alice'], 'bob', cfg)).toBe(false)
+  expect(isTrusted(['alice'], 'BOB', { ...cfg, trustedReviewers: ['Bob'] })).toBe(true)
 })
 
 test('a PR seen for the first time lists its unanswered comments as pending-at-start', () => {
@@ -650,4 +649,33 @@ test('state stays under 1.5 MiB with 200 busy PRs for 60 days and levels off', {
     `${SIM.days} days x ${SIM.pollsPerDay} polls in ${seconds.toFixed(1)} s`)
   expect(peak).toBeLessThan(1_572_864)
   expect(sizeOn[60]!).toBeLessThanOrEqual(1.1 * sizeOn[30]!)
+})
+
+test('acting grows from my requests and learned logins and never shrinks', () => {
+  const s1 = poll(primed(), [snapshot({ requestedByMe: ['carol'] })], { learned: { [KEY]: ['Alice'] } }).state
+  expect(s1.prs[KEY]!.acting).toEqual(['alice', 'carol'])
+  const s2 = poll(s1, [snapshot()], { learned: { [KEY]: ['bob'] } }).state
+  expect(s2.prs[KEY]!.acting).toEqual(['alice', 'bob', 'carol'])
+})
+
+test('acting leaves me out and stops at 50 without dropping anyone', () => {
+  const many = Array.from({ length: 60 }, (_, i) => `z${String(i).padStart(2, '0')}`)
+  const s1 = poll(primed(), [snapshot()], { learned: { [KEY]: ['ME', ...many] } }).state
+  expect(s1.prs[KEY]!.acting).toEqual(many.slice(0, 50))
+  const s2 = poll(s1, [snapshot()], { learned: { [KEY]: ['aaa'] } }).state
+  expect(s2.prs[KEY]!.acting).toEqual(many.slice(0, 50))
+})
+
+test('a comment whose author becomes trusted moves to feedback without a new notification', () => {
+  const c = comment('c1', 'alice', 30)
+  const s1 = poll(primed(), [snapshot({ comments: [c] })])
+  expect(itemsOf(s1.state).map((i) => i.kind)).toEqual(['untrusted-comment'])
+  const s2 = poll(s1.state, [snapshot({ comments: [c] })], { learned: { [KEY]: ['alice'] } })
+  expect(itemsOf(s2.state).map((i) => [i.kind, i.commentIds])).toEqual([['feedback', ['c1']]])
+  expect(s2.raised).toEqual([])
+  // Nor on the next poll, and a comment that joins it later is still raised.
+  const s3 = poll(s2.state, [snapshot({ comments: [c] })])
+  expect(s3.raised).toEqual([])
+  const s4 = poll(s3.state, [snapshot({ comments: [c, comment('c2', 'alice', 15)] })])
+  expect(s4.raised.map((i) => [i.kind, i.commentIds])).toEqual([['feedback', ['c1', 'c2']]])
 })

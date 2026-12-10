@@ -24,6 +24,12 @@ export const SEARCH_QUERY = `query($q: String!, $after: String) {
 const PR_STATE_QUERY =
   'query($owner: String!, $repo: String!, $n: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $n) { state mergedBy { login } } } }'
 
+// Apart from the search, so a server that lacks a field or a scope here cannot break polling.
+const REVIEWERS_QUERY = `query($owner: String!, $repo: String!, $n: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $n) {
+  reviewRequests(first: 50) { nodes { asCodeOwner requestedReviewer { ... on User { login } ... on Team { slug organization { login } } } } }
+  timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 100) { nodes { ... on ReviewRequestedEvent { actor { login } requestedReviewer { ... on User { login } ... on Team { slug organization { login } } } } } }
+} } }`
+
 // A merge the person made themselves needs no telling.
 export type Lookup = PrState | 'MERGED_BY_ME'
 
@@ -46,6 +52,21 @@ export function searchArgv(host: string, login: string, after: string | null): s
 // owner and repo go with -f: a repository named 2024 must stay a string.
 export function prStateArgv(host: string, owner: string, repo: string, n: number): string[] {
   return ['gh', 'api', 'graphql', '--hostname', host, '-f', 'query=' + PR_STATE_QUERY, '-f', 'owner=' + owner, '-f', 'repo=' + repo, '-F', 'n=' + String(n)]
+}
+
+export interface Team { org: string; slug: string }
+export interface Reviewers { logins: string[]; teams: Team[] }   // logins lower-case
+
+export function reviewersArgv(host: string, owner: string, repo: string, n: number): string[] {
+  return ['gh', 'api', 'graphql', '--hostname', host, '-f', 'query=' + REVIEWERS_QUERY, '-f', 'owner=' + owner, '-f', 'repo=' + repo, '-F', 'n=' + String(n)]
+}
+
+// Both names go into a URL path, so anything outside this spelling gives no call.
+const TEAM_PART = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/
+// One more than the limit is asked for, which tells a larger team apart.
+export function teamMembersArgv(host: string, t: Team, limit: number): string[] | null {
+  if (!TEAM_PART.test(t.org) || !TEAM_PART.test(t.slug)) return null
+  return ['gh', 'api', `orgs/${t.org}/teams/${t.slug}/members?per_page=${limit + 1}`, '--hostname', host, '--jq', '.[].login']
 }
 
 type Json = Record<string, unknown>
@@ -265,6 +286,31 @@ export function parsePrState(stdout: string, me: string): Lookup | null {
     return by !== null && sameLogin(by, me) ? 'MERGED_BY_ME' : 'MERGED'
   }
   return state === 'OPEN' || state === 'CLOSED' ? state : null
+}
+
+// Whom the PR's reviews were asked of by me, or by GitHub because of CODEOWNERS on the base
+// branch. Null when the PR is not in the answer; parts GitHub withheld are skipped.
+export function parseReviewers(stdout: string, me: string): Reviewers | null {
+  const root = parseJson(stdout)
+  if (!isObject(root) || !isObject(root.data) || !isObject(root.data.repository) || !isObject(root.data.repository.pullRequest)) return null
+  const pr = root.data.repository.pullRequest
+  const nodes = (v: unknown): Json[] => (isObject(v) && Array.isArray(v.nodes) ? v.nodes.filter(isObject) : [])
+  const mine = (actor: unknown) => isObject(actor) && sameLogin(str(actor.login) ?? '', me)
+  const asked = [
+    ...nodes(pr.reviewRequests).filter((r) => r.asCodeOwner === true),
+    ...nodes(pr.timelineItems).filter((e) => mine(e.actor)),
+  ]
+  const logins = new Set<string>()
+  const teams = new Map<string, Team>()
+  for (const { requestedReviewer: r } of asked) {
+    if (!isObject(r)) continue
+    const login = str(r.login)
+    const slug = str(r.slug)
+    const org = isObject(r.organization) ? str(r.organization.login) : null
+    if (login !== null && !sameLogin(login, me)) logins.add(login.toLowerCase())
+    else if (slug !== null && org !== null) teams.set(`${org}/${slug}`.toLowerCase(), { org, slug })
+  }
+  return { logins: [...logins], teams: [...teams.values()] }
 }
 
 // GraphQL errors with no data: GitHub was reached and refused the query, e.g. a field an

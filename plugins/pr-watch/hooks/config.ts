@@ -12,6 +12,8 @@ export type Config = {
   quietMinutes: number
   notify: boolean
   openPanel: 'watcher' | 'all' | 'never'
+  teamExpansionLimit: number
+  rebaseApproved: boolean
 }
 
 const DEFAULT_HOST = 'github.com'
@@ -20,6 +22,9 @@ const MIN_POLL_MINUTES = 2
 // A timer longer than 2^31-1 ms fires at once, so a huge value would poll in a tight loop.
 const MAX_POLL_MINUTES = 24 * 60
 const DEFAULT_QUIET_MINUTES = 10
+const DEFAULT_TEAM_LIMIT = 10
+// One page of members, so a larger limit could not be checked with one call.
+const MAX_TEAM_LIMIT = 100
 
 const ALLOWED = /^[A-Za-z0-9._/#-]+$/
 // Tested before lower-casing, which maps a few non-ASCII letters (the Kelvin sign) to ASCII.
@@ -32,7 +37,7 @@ function list(value: unknown, allowed = ALLOWED): string[] {
   return value.split(/[\s,]+/).filter((entry) => allowed.test(entry))
 }
 
-function minutes(value: unknown, fallback: number, least: number, most = Infinity): number {
+function bounded(value: unknown, fallback: number, least: number, most = Infinity): number {
   const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN
   return Number.isFinite(n) ? Math.min(most, Math.max(least, n)) : fallback
 }
@@ -47,10 +52,12 @@ export function parseConfig(options: PluginOptions): Config {
     exclude: list(options.exclude),
     includeDrafts: options.includeDrafts === true || options.includeDrafts === 'true',
     trustedReviewers: list(options.trustedReviewers),
-    pollMinutes: minutes(options.pollMinutes, DEFAULT_POLL_MINUTES, MIN_POLL_MINUTES, MAX_POLL_MINUTES),
-    quietMinutes: minutes(options.quietMinutes, DEFAULT_QUIET_MINUTES, 0),
+    pollMinutes: bounded(options.pollMinutes, DEFAULT_POLL_MINUTES, MIN_POLL_MINUTES, MAX_POLL_MINUTES),
+    quietMinutes: bounded(options.quietMinutes, DEFAULT_QUIET_MINUTES, 0),
     notify: options.notify !== 'off',
     openPanel: options.openPanel === 'all' || options.openPanel === 'never' ? options.openPanel : 'watcher',
+    teamExpansionLimit: Math.floor(bounded(options.teamExpansionLimit, DEFAULT_TEAM_LIMIT, 0, MAX_TEAM_LIMIT)),
+    rebaseApproved: options.rebaseApproved !== false && options.rebaseApproved !== 'false',
   }
 }
 

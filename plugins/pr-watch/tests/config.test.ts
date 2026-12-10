@@ -25,6 +25,8 @@ test('parseConfig defaults match the settings', () => {
     quietMinutes: 10,
     notify: true,
     openPanel: 'watcher',
+    teamExpansionLimit: 10,
+    rebaseApproved: true,
   })
 })
 
@@ -161,4 +163,12 @@ test('parseConfig keeps only host names made of letters, digits, dots and dashes
   const hosts = ['ghe.example.test/x', 'a#b', 'a_b', 'GHE2.Example.Test', ...odd].join(' ')
   expect(parseConfig({ hosts }).hosts).toEqual(['ghe2.example.test'])
   expect(parseConfig({ hosts: 'a/b c#1' }).hosts).toEqual(['github.com'])
+})
+
+test('parseConfig reads teamExpansionLimit and rebaseApproved', () => {
+  const limit = (v: unknown) => parseConfig({ teamExpansionLimit: v } as Parameters<typeof parseConfig>[0]).teamExpansionLimit
+  expect(['x', -1, 1000, '7', 3.9].map(limit)).toEqual([10, 0, 100, 7, 3])
+  expect(parseConfig({ rebaseApproved: 'false' }).rebaseApproved).toBe(false)
+  expect(parseConfig({ rebaseApproved: false }).rebaseApproved).toBe(false)
+  expect(parseConfig({ rebaseApproved: 'x' }).rebaseApproved).toBe(true)
 })

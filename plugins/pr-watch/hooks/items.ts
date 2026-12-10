@@ -11,6 +11,7 @@ const ENTRY_BACKSTOP = 30 * DAY
 const TITLE_MAX = 200
 const LOGINS_SHOWN = 3
 const COMMENT_IDS_KEPT = 50
+const ACTING_KEPT = 50
 
 const KIND_ORDER: ItemKind[] = [
   'feedback', 'untrusted-comment', 'changes-requested', 'conflict',
@@ -31,8 +32,8 @@ export const itemId = (kind: ItemKind, pr: PrKey, anchor: string): string => `${
 
 const sameLogin = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
 
-export function isTrusted(snap: PrSnapshot, login: string, cfg: Config): boolean {
-  return snap.requestedByMe.some((r) => sameLogin(r, login)) || cfg.trustedReviewers.some((r) => sameLogin(r, login))
+export function isTrusted(acting: string[], login: string, cfg: Config): boolean {
+  return acting.some((r) => sameLogin(r, login)) || cfg.trustedReviewers.some((r) => sameLogin(r, login))
 }
 
 const fp = (c: CommentRef): string => fingerprint(c.id, c.updatedAt)
@@ -114,9 +115,9 @@ function makeItems(pr: PrKey, old: Item[], now: number) {
 }
 
 function commentItems(
-  snap: PrSnapshot, rec: PrRecord | undefined, fresh: boolean, old: Item[], me: string, cfg: Config, now: number,
+  snap: PrSnapshot, rec: PrRecord | undefined, acting: string[], fresh: boolean, old: Item[], me: string, cfg: Config, now: number,
   add: (kind: ItemKind, anchor: string, reason: string, commentIds: string[]) => void,
-): { seen: string; resolved: Record<string, string> } {
+): { seen: string; resolved: Record<string, string>; moved: ItemKind[] } {
   const ix = indexOf(snap, rec, me)
   const resolved: Record<string, string> = {}
   for (const thread of ix.resolvedUpTo.keys()) {
@@ -133,12 +134,12 @@ function commentItems(
 
   if (fresh) {
     if (open.length > 0) add('pending-at-start', newest(open).id, commentsReason(open), newestIds(open))
-    return { seen: [...prints.values()].join(''), resolved }
+    return { seen: [...prints.values()].join(''), resolved, moved: [] }
   }
 
   const prevSeen = seenSet(rec?.seen)
   const isNew = (c: CommentRef) => !prevSeen.has(prints.get(c)!)
-  const trusted = new Set(others.filter((c) => isTrusted(snap, c.author, cfg)))
+  const trusted = new Set(others.filter((c) => isTrusted(acting, c.author, cfg)))
   const newTrusted = others.filter((c) => trusted.has(c) && isNew(c))
   let held = false
   if (newTrusted.length > 0) {
@@ -150,6 +151,7 @@ function commentItems(
   const byId = new Map(snap.comments.map((c) => [c.id, c]))
   // A comment whose author changed trust since the last poll moves to the other item.
   const before = new Set([...(byKind.get('feedback')?.commentIds ?? []), ...(byKind.get('untrusted-comment')?.commentIds ?? [])])
+  const moved: ItemKind[] = []
   const carry = (kind: ItemKind, from: CommentRef[], added: CommentRef[], carried = before) => {
     const prevItem = byKind.get(kind)
     // A full item lists only its newest ids; the seen comments older than those still belong to it.
@@ -165,6 +167,7 @@ function commentItems(
     if (ids.length === 0) return
     // An item keeps its id until a comment joins it, so answering part of it never re-raises it.
     const anchor = added.length > 0 ? newest(added).id : prevItem?.anchor ?? newest(ids).id
+    if (added.length === 0 && !prevItem) moved.push(kind)
     add(kind, anchor, commentsReason(ids), newestIds(ids))
   }
   const openTrusted = open.filter((c) => trusted.has(c))
@@ -174,14 +177,24 @@ function commentItems(
   carry('pending-at-start', open, [], new Set(byKind.get('pending-at-start')?.commentIds ?? []))
 
   const kept = held ? others.filter((c) => !(trusted.has(c) && isNew(c))) : others
-  return { seen: kept.map((c) => prints.get(c)!).join(''), resolved }
+  return { seen: kept.map((c) => prints.get(c)!).join(''), resolved, moved }
 }
 
-function openPr(prev: WatchState, snap: PrSnapshot, rec: PrRecord | undefined, old: Item[], me: string, cfg: Config, now: number) {
+// Who counts is kept once learned, so a reviewer stays trusted after their review request is gone.
+function actingOf(rec: PrRecord | undefined, snap: PrSnapshot, learned: string[], me: string): string[] {
+  const known = rec?.acting ?? []
+  const found = [...snap.requestedByMe, ...learned].map((l) => l.toLowerCase()).filter((l) => !sameLogin(l, me))
+  return [...new Set([...known, ...found])].slice(0, ACTING_KEPT).sort()
+}
+
+function openPr(
+  prev: WatchState, snap: PrSnapshot, rec: PrRecord | undefined, old: Item[], learned: string[], me: string, cfg: Config, now: number,
+) {
   const fresh = !prev.started[snap.host] || rec === undefined
   const live = old.filter((i) => i.kind !== 'merged' && i.kind !== 'closed')
   const { out, add } = makeItems(snap.key, live, now)
-  const { seen, resolved } = commentItems(snap, rec, fresh, live, me, cfg, now, add)
+  const acting = actingOf(rec, snap, learned, me)
+  const { seen, resolved, moved } = commentItems(snap, rec, acting, fresh, live, me, cfg, now, add)
 
   const sha = snap.headSha
   const keepSameHead = (kind: ItemKind) => {
@@ -211,9 +224,9 @@ function openPr(prev: WatchState, snap: PrSnapshot, rec: PrRecord | undefined, o
     mergeable: snap.mergeable, decision: snap.decision, checks: snap.checks,
     seen, resolved, isTruncated: snap.isTruncated,
     firstSeen: rec?.firstSeen ?? now, closedAt: null, lookupFailedSince: null,
-    acting: rec?.acting ?? [], atStart: rec?.atStart ?? '', readAt: now,
+    acting, atStart: rec?.atStart ?? '', readAt: now,
   }
-  return { record, items: out }
+  return { record, items: out, moved: out.filter((i) => moved.includes(i.kind)).map((i) => i.id) }
 }
 
 function closePr(rec: PrRecord, state: 'MERGED' | 'CLOSED', old: Item[], now: number, reason?: string) {
@@ -229,6 +242,7 @@ const compareItems = (a: Item, b: Item): number =>
 
 export function nextState(
   prev: WatchState, host: string, me: string, prs: PrSnapshot[], missing: Record<PrKey, Lookup | null>, cfg: Config, now: number,
+  learned: Record<PrKey, string[]> = {},
 ): { state: WatchState; raised: Item[] } {
   const oldItems = new Map<PrKey, Item[]>()
   for (const i of prev.items) {
@@ -239,7 +253,10 @@ export function nextState(
   const records: Record<PrKey, PrRecord> = {}
   const kept: Item[] = []
   const produced: Item[] = []
-  const put = (r: { record: PrRecord; items: Item[] }) => {
+  // Items whose comments the person was told about under another kind.
+  const told = new Set<string>()
+  const put = (r: { record: PrRecord; items: Item[]; moved?: string[] }) => {
+    for (const id of r.moved ?? []) told.add(id)
     records[r.record.key] = r.record
     produced.push(...r.items)
   }
@@ -258,7 +275,7 @@ export function nextState(
       if (rec && !snap.mergedByMe) put(closePr(rec, snap.state, old, now))
     } else if (isWatched(cfg, snap)) {
       openNow.add(snap.key)
-      put(openPr(prev, snap, rec, old, me, cfg, now))
+      put(openPr(prev, snap, rec, old, learned[snap.key] ?? [], me, cfg, now))
     }
   }
 
@@ -306,7 +323,7 @@ export function nextState(
   for (const i of produced.sort(compareItems)) {
     if (i.id in notified || i.id in dismissed) continue
     notified[i.id] = now
-    raised.push(i)
+    if (!told.has(i.id)) raised.push(i)
   }
   return {
     state: {

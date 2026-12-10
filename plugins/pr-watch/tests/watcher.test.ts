@@ -22,12 +22,25 @@ interface Gh {
   login?: (host: string) => Answer
   search?: (host: string, after: string | null) => Answer
   prState?: (host: string, owner: string, repo: string, n: number) => Answer
+  reviewers?: (n: number) => Answer
+  team?: (path: string) => Answer
 }
 
 const arg = (argv: string[], prefix: string): string | null => argv.find((a) => a.startsWith(prefix))?.slice(prefix.length) ?? null
 const isSearch = (argv: string[]) => arg(argv, 'q=') !== null
-const isLookup = (argv: string[]) => arg(argv, 'owner=') !== null
+const isReviewers = (argv: string[]) => arg(argv, 'query=')?.includes('reviewRequests') === true
+const isTeam = (argv: string[]) => argv[2]?.startsWith('orgs/') === true
+const isLookup = (argv: string[]) => arg(argv, 'owner=') !== null && !isReviewers(argv)
 const prStateOut = (state: string): RunAnswer => ({ stdout: JSON.stringify({ data: { repository: { pullRequest: { state } } } }) })
+
+const teamNode = (org: string, slug: string) => ({ slug, organization: { login: org } })
+// Review requests of code owners: a login, or a team.
+const reviewersOut = (owners: (string | object)[]): RunAnswer => ({
+  stdout: JSON.stringify({ data: { repository: { pullRequest: {
+    reviewRequests: { nodes: owners.map((o) => ({ asCodeOwner: true, requestedReviewer: typeof o === 'string' ? { login: o } : o })) },
+    timelineItems: { nodes: [] },
+  } } } }),
+})
 
 function gh(o: Gh = {}) {
   return fakeRun((argv) => {
@@ -35,6 +48,8 @@ function gh(o: Gh = {}) {
     if (argv[1] === '--version') return o.version?.() ?? { stdout: 'gh version 2.60.0\n' }
     if (argv[1] === 'api' && argv[2] === 'user') return o.login?.(host) ?? { stdout: 'me\n' }
     if (isSearch(argv)) return o.search?.(host, arg(argv, 'after=')) ?? { stdout: searchPage([], null) }
+    if (isReviewers(argv)) return o.reviewers?.(Number(arg(argv, 'n='))) ?? reviewersOut([])
+    if (isTeam(argv)) return o.team?.(argv[2]!) ?? { stdout: '' }
     if (isLookup(argv)) {
       return o.prState?.(host, arg(argv, 'owner=')!, arg(argv, 'repo=')!, Number(arg(argv, 'n='))) ?? prStateOut('OPEN')
     }
@@ -1203,6 +1218,9 @@ test('the read-only check refuses near misses', () => {
     ['gh', 'api', 'graphql', '--hostname', 'github.com', '-f', 'query=query { x }', '--method', 'POST'],
     ['gh', 'api', 'repos/acme/api/merges', '--hostname', 'github.com'],
     ['gh', 'pr', 'merge', '7'],
+    ['gh', 'api', 'orgs/octo-org/teams/core/members?per_page=11', '--hostname', 'github.com', '--jq', '.[].login', '--method', 'DELETE'],
+    ['gh', 'api', 'orgs/octo-org/teams/core/members/alice', '--hostname', 'github.com', '--jq', '.[].login'],
+    ['gh', 'api', 'orgs/../teams/core/members?per_page=11', '--hostname', 'github.com', '--jq', '.[].login'],
   ]) {
     expect(isReadOnlyGh(argv)).toBe(false)
   }
@@ -1319,4 +1337,135 @@ test('one garbage record does not break polling', async () => {
   await flush()
   expect(w.health().pollFailing).toBe(null)
   expect(Object.keys(stateOf(kv).prs)).toEqual([KEY7])
+})
+
+const reviewerCalls = (run: { calls: string[][] }) => run.calls.filter(isReviewers).map((a) => Number(arg(a, 'n=')))
+const teamCalls = (run: { calls: string[][] }) => run.calls.filter(isTeam)
+const open = (n: number, over: object = {}) => ({ stdout: searchPage(Array.from({ length: n }, (_, i) => prNode({ number: i + 1, ...over })), null) })
+const actingOf = (kv: { peek(k: string): unknown }, n = 1) => stateOf(kv).prs[`github.com/acme/api#${n}`]?.acting
+
+test('a code owner\'s comments count from the poll that learns of them', async () => {
+  const { kv, run, w } = world({ search: () => open(1), reviewers: () => reviewersOut(['Alice']) })
+  await w.start()
+  await flush()
+  expect(actingOf(kv)).toEqual(['alice'])
+  for (const argv of run.calls) expect(isReadOnlyGh(argv)).toBe(true)
+})
+
+test('a refused reviewer query does not fail the poll', async () => {
+  for (const bad of [{ exitCode: 1, stderr: 'GraphQL: Field asCodeOwner does not exist' }, { stdout: 'nonsense' }, 'reject'] as const) {
+    const { kv, w } = world({ search: () => open(1), reviewers: () => bad })
+    await w.start()
+    await flush()
+    expect(actingOf(kv)).toEqual([])
+    expect(stateOf(kv).errors).toEqual({})
+    expect(w.health().pollFailing).toBe(null)
+  }
+})
+
+test('known reviewers stay when a later query fails', async () => {
+  let ok = true
+  let sha = 'a1'
+  const { kv, clock, w } = world({ search: () => open(1, { headRefOid: sha }), reviewers: () => (ok ? reviewersOut(['alice']) : { exitCode: 1 }) })
+  await w.start()
+  await flush()
+  ok = false
+  sha = 'a2'
+  await minutes(clock, 5)
+  expect(stateOf(kv).prs['github.com/acme/api#1']).toMatchObject({ headSha: 'a2', acting: ['alice'] })
+})
+
+test('partial reviewer data with a failing exit code is used', async () => {
+  const { kv, w } = world({ search: () => open(1), reviewers: () => ({ ...reviewersOut(['alice']), exitCode: 1 }) })
+  await w.start()
+  await flush()
+  expect(actingOf(kv)).toEqual(['alice'])
+})
+
+test('a reviewer query runs again only for a new head or after an hour', async () => {
+  let sha = 'a1'
+  const { clock, run, w } = world({ search: () => open(1, { headRefOid: sha }) })
+  await w.start()
+  await flush()
+  await minutes(clock, 10)
+  expect(reviewerCalls(run)).toHaveLength(1)
+  sha = 'a2'
+  await minutes(clock, 5)
+  expect(reviewerCalls(run)).toHaveLength(2)
+  await minutes(clock, 55)
+  expect(reviewerCalls(run)).toHaveLength(2)
+  await minutes(clock, 5)
+  expect(reviewerCalls(run)).toHaveLength(3)
+})
+
+test('at most 10 reviewer queries run in one poll', async () => {
+  const { clock, run, w } = world({ search: () => open(25) })
+  const counts: number[] = []
+  await w.start()
+  await flush()
+  counts.push(reviewerCalls(run).length)
+  for (let i = 0; i < 3; i++) {
+    await minutes(clock, 5)
+    counts.push(reviewerCalls(run).length)
+  }
+  expect(counts).toEqual([10, 20, 25, 25])
+  expect(new Set(reviewerCalls(run)).size).toBe(25)
+})
+
+test('a reviewer query that does not answer ends the queries of that poll', async () => {
+  const { kv, run, w } = world({ search: () => open(5), reviewers: () => 'reject' })
+  await w.start()
+  await flush()
+  expect(reviewerCalls(run)).toHaveLength(1)
+  expect(Object.keys(stateOf(kv).prs)).toHaveLength(5)
+  expect(stateOf(kv).errors).toEqual({})
+})
+
+test('a rate-limited reviewer query stops the rest and backs the host off', async () => {
+  const { kv, run, w } = world({ search: () => open(3), reviewers: () => ({ exitCode: 1, stderr: 'gh: API rate limit exceeded' }) })
+  await w.start()
+  await flush()
+  expect(reviewerCalls(run)).toHaveLength(1)
+  expect(Object.keys(stateOf(kv).prs)).toHaveLength(3)
+  expect(stateOf(kv).errors['github.com']?.kind).toBe('rate-limit')
+  expect(stateOf(kv).backoff['github.com']?.intervalMs).toBe(10 * MIN)
+})
+
+test('a small team counts and a team over the limit adds nobody', async () => {
+  const names = (n: number) => Array.from({ length: n }, (_, i) => `u${i}`).join('\n') + '\n'
+  for (const [n, want] of [[10, 10], [11, 0]] as const) {
+    const { kv, w } = world({ search: () => open(1), reviewers: () => reviewersOut([teamNode('octo-org', 'core')]), team: () => ({ stdout: names(n) }) })
+    await w.start()
+    await flush()
+    expect(actingOf(kv)).toHaveLength(want)
+  }
+})
+
+test('hostile team names and member lines reach neither gh nor the record', async () => {
+  const { kv, run, w } = world({
+    search: () => open(1),
+    reviewers: () => reviewersOut([teamNode('octo-org', '../../user'), teamNode('-x', 'core'), teamNode('octo-org', 'core')]),
+    team: () => ({ stdout: 'alice\n<script>\n../x\n-f\n\n' }),
+  })
+  await w.start()
+  await flush()
+  expect(teamCalls(run).map((a) => a[2])).toEqual(['orgs/octo-org/teams/core/members?per_page=11'])
+  expect(actingOf(kv)).toEqual(['alice'])
+})
+
+test('one team is asked once a day however many PRs name it', async () => {
+  const { clock, run, w } = world({ search: () => open(3), reviewers: () => reviewersOut([teamNode('octo-org', 'core')]), team: () => ({ exitCode: 1 }) })
+  await w.start()
+  await flush()
+  await minutes(clock, 120)
+  expect(teamCalls(run)).toHaveLength(1)
+  await minutes(clock, 23 * 60)
+  expect(teamCalls(run)).toHaveLength(2)
+})
+
+test('a limit of 0 asks about no team', async () => {
+  const { run, w } = world({ search: () => open(1), reviewers: () => reviewersOut([teamNode('octo-org', 'core')]) }, config({ teamExpansionLimit: 0 }))
+  await w.start()
+  await flush()
+  expect(teamCalls(run)).toEqual([])
 })

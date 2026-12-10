@@ -1,19 +1,9 @@
 import { expect, test } from 'claude-code/testing'
 
 import {
-  authArgv,
-  classifyGhError,
-  loginArgv,
-  orgsArgv,
-  parsePrState,
-  parseSearch,
-  partialDetail,
-  prStateArgv,
-  SEARCH_QUERY,
-  searchArgv,
-  versionArgv,
+  authArgv, classifyGhError, loginArgv, orgsArgv, parsePrState, parseReviewers, parseSearch, partialDetail, prStateArgv, reviewersArgv, SEARCH_QUERY, searchArgv, teamMembersArgv, versionArgv,
 } from '../hooks/github'
-import { prNode, searchPage } from './support'
+import { isReadOnlyGh, prNode, searchPage } from './support'
 
 const HOST = 'ghe.example.test'
 const parse = (nodes: object[], next: string | null = null, me = 'me') => parseSearch(HOST, me, searchPage(nodes, next))
@@ -487,4 +477,53 @@ test('partialDetail lists valid org logins or says some orgs', () => {
   expect(partialDetail(withErrors(['no names here']))).toBe('some orgs')
   expect(partialDetail(withErrors(['bad `a b` and `x;y` and `' + 'a'.repeat(40) + '`']))).toBe('some orgs')
   expect(partialDetail(null)).toBe('some orgs')
+})
+
+const reviewersJson = (requests: unknown[], events: unknown[], extra: object = {}) => JSON.stringify({
+  data: { repository: { pullRequest: { reviewRequests: { nodes: requests }, timelineItems: { nodes: events } } } }, ...extra,
+})
+const teamNode = (org: string, slug: string) => ({ slug, organization: { login: org } })
+
+test('reviewersArgv is a read-only query', () => {
+  const argv = reviewersArgv('github.com', 'acme', '2024', 7)
+  expect(isReadOnlyGh(argv)).toBe(true)
+  expect(argv.slice(-6)).toEqual(['-f', 'owner=acme', '-f', 'repo=2024', '-F', 'n=7'])
+})
+
+test('parseReviewers takes code owners, and requests made by me', () => {
+  expect(parseReviewers(reviewersJson([
+    { asCodeOwner: true, requestedReviewer: { login: 'Alice' } },
+    { asCodeOwner: false, requestedReviewer: { login: 'bob' } },
+    { asCodeOwner: true, requestedReviewer: teamNode('octo-org', 'core') },
+    { asCodeOwner: true, requestedReviewer: { login: 'me' } },
+  ], [
+    { actor: { login: 'Me' }, requestedReviewer: { login: 'Carol' } },
+    { actor: { login: 'dave' }, requestedReviewer: { login: 'erin' } },
+    { actor: { login: 'me' }, requestedReviewer: teamNode('octo-org', 'web') },
+    { actor: { login: 'me' }, requestedReviewer: teamNode('octo-org', 'core') },
+  ]), 'me')).toEqual({ logins: ['alice', 'carol'], teams: [{ org: 'octo-org', slug: 'core' }, { org: 'octo-org', slug: 'web' }] })
+})
+
+test('parseReviewers reads partial data beside errors', () => {
+  expect(parseReviewers(reviewersJson([
+    { asCodeOwner: true, requestedReviewer: null }, null, { asCodeOwner: true, requestedReviewer: {} },
+    { asCodeOwner: true, requestedReviewer: { login: 'alice' } },
+  ], [], { errors: [{ type: 'INSUFFICIENT_SCOPES' }] }), 'me')).toEqual({ logins: ['alice'], teams: [] })
+  for (const bad of ['', 'x', '{}', '{"data":null}', '{"data":{"repository":{"pullRequest":null}}}']) {
+    expect(parseReviewers(bad, 'me')).toBe(null)
+  }
+  expect(parseReviewers('{"data":{"repository":{"pullRequest":{"reviewRequests":null}}}}', 'me')).toEqual({ logins: [], teams: [] })
+})
+
+test('a team name outside the pattern gives no call', () => {
+  for (const name of ['a/b', '..', '.', 'x?y', 'x#y', '-x', 'é', 'a b', '', 'a%2fb', 'a\nb', 'x'.repeat(101)]) {
+    expect(teamMembersArgv('github.com', { org: name, slug: 'core' }, 10)).toBe(null)
+    expect(teamMembersArgv('github.com', { org: 'octo-org', slug: name }, 10)).toBe(null)
+  }
+})
+
+test('teamMembersArgv asks for one more than the limit', () => {
+  const argv = teamMembersArgv('github.com', { org: 'octo-org', slug: 'core' }, 10)!
+  expect(argv).toEqual(['gh', 'api', 'orgs/octo-org/teams/core/members?per_page=11', '--hostname', 'github.com', '--jq', '.[].login'])
+  expect(isReadOnlyGh(argv)).toBe(true)
 })
