@@ -133,20 +133,23 @@ async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Prom
     openPanel: () => void $.ui.open(PANE).catch(() => {}),
     now: () => $.clock.now(),
   }
+  await refresh()
   const lock = await peekLock(kv)
+  const kept = keptEvery(clock, VIEW_MS, await $.clock.now(), () => void refresh())
+  timer = kept
+  // Last, so nothing after it can fail and leave a watcher running that no command reaches.
   // A session that ended while this ran must not take the watch back.
   if (!ended() && lock !== null && lock.holder === holder && !lock.released) {
     void watcher.resume().then(refresh, () => {})
   }
-  await refresh()
-  timer = keptEvery(clock, VIEW_MS, await $.clock.now(), () => void refresh())
-  return { ctx, watcher, run, platform, refresh, timer, holder }
+  return { ctx, watcher, run, platform, refresh, timer: kept, holder }
 }
 
 export const register: Register = (on, options) => {
   const cfg = parseConfig(options)
   let app: App | null = null
   let ended = false
+  let booting: Promise<App | null> | null = null
 
   const close = async (a: App) => {
     a.timer.cancel()
@@ -160,7 +163,9 @@ export const register: Register = (on, options) => {
       description: 'Watch the pull requests you author: start, stop, status, dismiss <owner/repo#N>, setup',
       argumentHint: '[start|stop|status|dismiss <ref>|setup]',
     })
-    app = await attempt(() => boot($, cfg, () => ended), null)
+    booting ??= attempt(() => boot($, cfg, () => ended), null)
+    app = await booting
+    booting = null
     if (app && ended) await close(app)
     return next(e)
   })
@@ -183,7 +188,13 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'pr-watch' }, async ($, e) => {
-    if (!app) return { text: 'PR watch is still starting; try again in a moment.', isTextDisplayOnly: true }
+    if (!app) {
+      booting ??= attempt(() => boot($, cfg, () => ended), null)
+      const started = await booting
+      booting = null
+      app ??= started
+    }
+    if (!app) return { text: "PR watch couldn't start in this session; try again, or restart Claude Code.", isTextDisplayOnly: true }
     const ctx: CommandContext = { ...app.ctx, openPanel: () => void $.ui.open(PANE).catch(() => {}) }
     const text = await attempt(() => runCommand(e.args, ctx), 'PR watch: that command failed; try again.')
     void app.refresh()

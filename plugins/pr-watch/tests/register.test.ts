@@ -396,3 +396,41 @@ test('register: on WSL without wslpath notifications fall back to Claude Code', 
   expect(d.runs.some((a) => a[0] === 'powershell.exe')).toBe(false)
   expect(d.notified).toEqual([{ text: 'Test notification', title: 'PR watch' }])
 })
+
+// A clock of fixed time whose nth reading fails when `bad` says so; its timers never fire.
+function clockThatFails(on: Parameters<typeof storeOver>[0], bad: (n: number) => boolean) {
+  let n = 0
+  on('clock.now', async () => (bad(++n) ? { deny: 'no clock' } : { value: T0 }))
+  on('clock.every', () => ({ value: undefined }))
+}
+
+test('register: a failed start is retried by the next command', async ($, on) => {
+  let failing = true
+  clockThatFails(on, () => failing)
+  storeOver(on, memoryKv())
+  desk(on)
+  await startSession($)
+  failing = false
+  expect(await command($, 'start')).toBe('Watching github.com; the first poll is running.')
+})
+
+test('register: a start that keeps failing says so', async ($, on) => {
+  clockThatFails(on, () => true)
+  storeOver(on, memoryKv())
+  desk(on)
+  await startSession($)
+  expect(await command($, 'status')).toBe("PR watch couldn't start in this session; try again, or restart Claude Code.")
+})
+
+test('register: a start that fails leaves no watcher running', async ($, on) => {
+  const holder = '0123456789abcdef'
+  clockThatFails(on, (n) => n > 1)
+  on('state.get', async (_$, e, next) => (e.key === 'holder' ? { value: { value: { shape: 'holder-1', value: holder }, version: 1 } } : next(e)))
+  const kv = memoryKv()
+  kv.seed(LOCK_KEY, lock({ holder, generation: 3, heartbeat: T0 - 2 * MIN }))
+  storeOver(on, kv)
+  desk(on)
+  await startSession($)
+  for (let i = 0; i < 200; i++) await Promise.resolve()
+  expect(lockOf(kv)).toMatchObject({ generation: 3, heartbeat: T0 - 2 * MIN })
+})

@@ -5,7 +5,7 @@ import { linkFor, openerArgv, safeLine, statusText, visible } from '../hooks/vie
 import type { Health, HostError, HostErrorKind } from '../hooks/types'
 
 const HOSTS = ['github.com', 'ghe.example.test']
-const NO_HEALTH: Health = { saveFailedAt: null, notifyFailing: false, tookOver: false }
+const NO_HEALTH: Health = { saveFailedAt: null, notifyFailing: false, tookOver: false, pollFailing: null }
 const K7 = 'github.com/acme/api#7'
 const K8 = 'github.com/acme/api#8'
 const K9 = 'github.com/octo-org/web#9'
@@ -390,4 +390,17 @@ test('an empty panel says nothing is watched', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Text' }))?.text).toBe('Not watching anything yet.')
   await ui.unmount()
+})
+
+test('safeLine drops fillers and annotation marks', () => {
+  for (const c of ['\u115f', '\u1160', '\u3164', '\uffa0', '\u180e', '\u034f', '\u206a', '\u206f', '\ufff9', '\ufffb']) {
+    expect(safeLine(`a${c}b`, 20)).toBe('ab')
+  }
+})
+
+test('a failing poll names its stage', () => {
+  const at = lock({ startedAt: T0 - MIN, heartbeat: T0 })
+  expect(statusText(watchState([]), at, { ...NO_HEALTH, pollFailing: 'polling' }, T0, 5)).toBe('PR watch: poll failed while polling')
+  expect(statusText(watchState([]), at, { ...NO_HEALTH, pollFailing: 'polling', tookOver: true }, T0, 5))
+    .toBe('PR watch: another session took over')
 })

@@ -10,7 +10,7 @@ import {
   beat, clearRequests, HEARTBEAT_MS, isStale, ownsLock, peekLock, pendingRequests, readLock, readState, releaseLock,
   STALE_MS, takeLock, writeState,
 } from './store'
-import type { Health, HostError, HostErrorKind, Item, PrKey, PrRecord, PrSnapshot, WatchState } from './types'
+import type { Health, HostError, HostErrorKind, Item, PollStage, PrKey, PrRecord, PrSnapshot, WatchState } from './types'
 import { safeLine } from './view'
 
 export interface WatcherDeps {
@@ -37,7 +37,7 @@ const SUMMARY_OVER = 3
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/
 
 const newMutex = (): Mutex => ({ chain: Promise.resolve(), ticking: false })
-const healthy = (): Health => ({ saveFailedAt: null, notifyFailing: false, tookOver: false })
+const healthy = (): Health => ({ saveFailedAt: null, notifyFailing: false, tookOver: false, pollFailing: null })
 
 function hhmm(ms: number): string {
   const d = new Date(ms)
@@ -317,13 +317,23 @@ export class Watcher {
         }
       }
       await beating
-      if (this.current(me)) await this.tick(me, now)
+      if (!this.current(me)) return
+      let stage: PollStage = 'reading state'
+      let failed: PollStage | null = null
+      try {
+        await this.tick(me, now, (next) => {
+          stage = next
+        })
+      } catch {
+        failed = stage
+      }
+      if (this.current(me)) this.state.pollFailing = failed
     }).then(() => {
       mutex.ticking = false
     })
   }
 
-  private async tick(me: Me, now: number): Promise<void> {
+  private async tick(me: Me, now: number, entering: (stage: PollStage) => void): Promise<void> {
     const { kv } = this.deps
     let read: { state: WatchState; version: number; newer: boolean }
     try {
@@ -334,10 +344,12 @@ export class Watcher {
     }
     // Written by a later pr-watch: polling would only lead to overwriting it. The status line says so.
     if (read.newer) return
+    entering('reading requests')
     const requests = await pendingRequests(kv, now)
     let s = read.state
     for (const { r } of requests) s = applyDismiss(s, r, now)
 
+    entering('polling')
     if (this.ghMissing !== false) this.ghMissing = !(await this.ghFound())
     const raised: Item[] = []
     for (const host of this.cfg.hosts) {
@@ -351,11 +363,13 @@ export class Watcher {
     }
     s = { ...s, lastPoll: now }
 
+    entering('saving')
     if (!this.current(me) || !(await ownsLock(kv, me))) return
     const written = await writeState(kv, s, read.version)
     if (written.ok) {
       await clearRequests(kv, requests.map((q) => q.key))
       this.state.saveFailedAt = null
+      entering('notifying')
       await this.send(s, raised)
       return
     }

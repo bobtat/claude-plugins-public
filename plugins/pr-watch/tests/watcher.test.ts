@@ -162,7 +162,7 @@ test('a version change with no write keeps the watcher', async () => {
   await clock.advance(5 * MIN)
   await flush()
   expect(w.isRunning()).toBe(true)
-  expect(w.health()).toEqual({ saveFailedAt: null, notifyFailing: false, tookOver: false })
+  expect(w.health()).toEqual({ saveFailedAt: null, notifyFailing: false, tookOver: false, pollFailing: null })
   expect(stateOf(kv).lastPoll).toBe(T0 + 5 * MIN)
 })
 
@@ -899,7 +899,7 @@ test('start after a took-over stop clears the old health', async () => {
   expect(w.isRunning()).toBe(false)
   kv.seed(LOCK_KEY, { ...lockOf(kv), released: true })
   expect(await w.start()).toBe('Watching github.com; the first poll is running.')
-  expect(w.health()).toEqual({ saveFailedAt: null, notifyFailing: false, tookOver: false })
+  expect(w.health()).toEqual({ saveFailedAt: null, notifyFailing: false, tookOver: false, pollFailing: null })
   expect(w.generation()).toBe(6)
 })
 
@@ -1271,4 +1271,22 @@ test('a rate-limited lookup stops the lookups and backs the host off', async () 
   await v.nextPoll(5 * MIN)
   expect(searches(v.run).length).toBe(before)
   expect(v.looked[1]).toHaveLength(0)
+})
+
+test('a throw inside a poll is reported and the next good poll clears it', async () => {
+  const kv = memoryKv()
+  const clock = fakeClock(T0)
+  const good = gh({ search: () => one() })
+  let broken = true
+  const run = (async (argv: string[]) => (broken && isSearch(argv) ? null : good(argv))) as unknown as ReturnType<typeof gh>
+  const w = make({ kv, run, clock })
+  await w.start()
+  await flush()
+  expect(w.health().pollFailing).toBe('polling')
+  expect(w.isRunning()).toBe(true)
+
+  broken = false
+  await minutes(clock, 5)
+  expect(w.health().pollFailing).toBe(null)
+  expect(stateOf(kv).prs[KEY7]?.state).toBe('OPEN')
 })
