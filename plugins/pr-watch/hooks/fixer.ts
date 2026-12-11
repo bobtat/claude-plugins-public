@@ -12,7 +12,7 @@ import { scanText } from './scan'
 import type { Item, Job, PrKey, PrRecord, WatchState } from './types'
 import { INVISIBLE, isHandled, safeLine } from './view'
 import { changeOf, clone, commit, jobDir, readPr, removeDir, tracked, uncommit } from './workspace'
-import type { Found, FoundComment } from './workspace'
+import type { Found, FoundComment, PrRef } from './workspace'
 
 const MAX_COMMENTS = 30
 const MAX_CHARS = 4_000
@@ -51,6 +51,8 @@ export interface FixerDeps {
 interface Current { job: Job; bench: Bench; found: Found; people: string[]; agentId: string | null }
 
 export const prName = (r: { owner: string; repo: string; number: number }): string => safeLine(`${r.owner}/${r.repo}#${r.number}`, 80)
+
+const stopHint = (name: string): string => ` To stop it: /pr-watch fix ${name} drop`
 
 const liveItems = (s: WatchState, pr: PrKey): Item[] => s.items.filter((i) => i.pr === pr && !(i.id in s.dismissed))
 const idsToHandle = (s: WatchState, pr: PrKey): Set<string> => new Set(liveItems(s, pr).filter(isHandled).flatMap((i) => i.commentIds))
@@ -129,7 +131,7 @@ export class Fixer {
     }
     if (old === 'unreadable') return unsaved
     if (old !== null && !isOver(old.job, now)) {
-      return old.job.stage === 'working' ? `Claude is already working on ${name}.` : `A fix for ${name} is ready: /pr-watch fix ${name}`
+      return old.job.stage === 'working' ? `Claude is already working on ${name}.${stopHint(name)}` : `A fix for ${name} is ready: /pr-watch fix ${name}`
     }
 
     const login = s.login[rec.host]
@@ -155,7 +157,7 @@ export class Fixer {
       left: [], summary: '', commit: null, shown: null, isPushed: false, replies: [],
     }
     try {
-      if (!(await claimJob(this.d.kv, job, now))) return `Claude is already working on ${name}.`
+      if (!(await claimJob(this.d.kv, job, now))) return `Claude is already working on ${name}.${stopHint(name)}`
       const held = await readJob(this.d.kv, rec.key)
       if (held === null || held === 'unreadable' || held.job.id !== id) return unsaved
       if (old !== null) await removeDir(this.d.run, this.d.platform, old.job.dir)
@@ -242,7 +244,7 @@ export class Fixer {
       const held = await this.working(job.id, job.pr)
       if (held === null) return 'This job was stopped.'
       const ready: Job = {
-        ...held.job, stage: 'ready', at: await this.d.now(), summary: f.summary, commit: sha, left: f.left,
+        ...held.job, stage: 'ready', at: await this.d.now(), summary: f.summary, commit: sha, left: f.left.map((l) => ({ ...l, text: l.text.slice(0, MAX_CHARS) })),
         replies: f.replies.map((r) => ({ ...r, sent: 'no' })),
       }
       if ((await saveJob(this.d.kv, held, ready)) === null) return await this.undo(current, 'That did not work; try again.')
@@ -269,6 +271,18 @@ export class Fixer {
       if (job !== undefined) await this.fail(job, 'it stopped without finishing')
     } catch {
       // The job counts as over once it has been at work too long.
+    }
+  }
+
+  // The session is ending, and its agent with it.
+  async stop(): Promise<void> {
+    for (const job of await listJobs(this.d.kv)) {
+      if (job.sessionId !== this.d.sessionId || job.stage !== 'working') continue
+      const held = await this.working(job.id, job.pr)
+      if (held === null) continue
+      await saveJob(this.d.kv, held, { ...held.job, stage: 'failed', why: 'its session ended', at: await this.d.now() })
+      // Not awaited: an ending session gives little time. The next handle, or drop, removes what is left.
+      void removeDir(this.d.run, this.d.platform, job.dir)
     }
   }
 
@@ -303,16 +317,15 @@ export class Fixer {
 
 // Null for a job that is ready, or being sent.
 export function stageText(job: Job, name: string): string | null {
-  if (job.stage === 'working') return `Claude is still working on ${name}.`
+  if (job.stage === 'working') return `Claude is still working on ${name}.${stopHint(name)}`
   if (job.stage === 'failed') return `Claude couldn't finish ${name}: ${job.why}. Ask again with /pr-watch handle ${name}.`
   return null
 }
 
 const DIFF_LINES = 400
-const REPLY_LINES = 60
 
 // What would be sent, whole, for the person to read. Remembers that it was shown.
-export async function showFix(d: { kv: Kv; run: Run }, rec: PrRecord, s: WatchState): Promise<string> {
+export async function showFix(d: { kv: Kv; run: Run }, rec: PrRef, s: WatchState): Promise<string> {
   const name = prName(rec)
   const held = await readJob(d.kv, rec.key)
   if (held === null || held === 'unreadable') return `No fix for ${name}.`
@@ -328,12 +341,13 @@ export async function showFix(d: { kv: Kv; run: Run }, rec: PrRecord, s: WatchSt
     const warnings = lookTwice(change.files, change.diff)
     lines.push(`${shownLines(job.summary, 1)[0]} (${job.commit.slice(0, 7)})`)
     if (warnings.length > 0) lines.push('', 'Look twice:', ...warnings.map((w) => `  ${w}`))
+    lines.push('', 'Changes:', ...change.files.map((f) => `  ${safeLine(f.path, 200)}${f.isNew ? ' (new)' : ''}`))
     lines.push('', ...shownLines(change.diff, DIFF_LINES, ` in the job folder: ${job.dir}`))
     if (change.isCut) lines.push('… and more than could be read.')
   }
   const author = (ref: string) => safeLine(job.comments.find((c) => c.ref === ref)?.author ?? 'someone', 40)
-  for (const r of job.replies) lines.push('', `Reply to ${author(r.ref)}:`, ...shownLines(r.text, REPLY_LINES).map((l) => `  ${l}`))
-  for (const l of job.left) lines.push('', `Left to you, from ${author(l.ref)}:`, ...shownLines(l.text, REPLY_LINES).map((t) => `  ${t}`))
+  for (const r of job.replies) lines.push('', `Reply to ${author(r.ref)}:`, ...shownLines(r.text, Infinity).map((l) => `  ${l}`))
+  for (const l of job.left) lines.push('', `Left to you, from ${author(l.ref)}:`, ...shownLines(l.text, Infinity).map((t) => `  ${t}`))
   const known = new Set(job.comments.map((c) => c.id))
   const arrived = [...idsToHandle(s, rec.key)].filter((id) => !known.has(id)).length
   if (arrived > 0) lines.push('', `${arrived} ${arrived === 1 ? 'comment has' : 'comments have'} arrived since.`)

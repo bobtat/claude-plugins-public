@@ -206,7 +206,8 @@ export const register: Register = (on, options) => {
     // session id with no session.start, so the watcher keeps running.
     if (e.reason !== 'clear' && e.reason !== 'resume') {
       ended = true
-      if (app) await close(app)
+      const a = app
+      if (a) await Promise.all([close(a), attempt(() => a.fixer.stop(), undefined)])
     }
     return next(e)
   })

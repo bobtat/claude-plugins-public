@@ -1,6 +1,8 @@
 import type { Run } from './deps'
 import type { PrRecord } from './types'
 
+export type PrRef = Pick<PrRecord, 'key' | 'host' | 'owner' | 'repo' | 'number'>
+
 const READ_TIMEOUT_MS = 30_000
 const CLONE_TIMEOUT_MS = 600_000
 const GIT_TIMEOUT_MS = 60_000
@@ -68,7 +70,7 @@ function identity(commits: Json[], login: string): Found['me'] {
 }
 
 // Null when GitHub could not say, or said something no command should be built from.
-export async function readPr(run: Run, rec: PrRecord, login: string): Promise<Found | null> {
+export async function readPr(run: Run, rec: PrRef, login: string): Promise<Found | null> {
   const out = await tryRun(run, [
     'gh', 'api', 'graphql', '--hostname', rec.host, '-f', 'query=' + PR_QUERY,
     '-f', 'owner=' + rec.owner, '-f', 'repo=' + rec.repo, '-F', 'n=' + String(rec.number),
@@ -141,14 +143,18 @@ export async function commit(w: Work, me: { name: string; email: string }, messa
   const staged = await tryRun(w.run, ['git', 'diff', '--cached', '--quiet'], { cwd: w.dir, env: ENV, timeoutMs: GIT_TIMEOUT_MS })
   if (staged?.exitCode === 0) return 'nothing'
   if (staged?.exitCode !== 1) return null
-  const done = await git(w, ['git', '-c', `user.name=${me.name}`, '-c', `user.email=${me.email}`, 'commit', '-q', '-F', '-'], { stdin: `${message}\n` })
-  return done === null ? null : headOf(w)
+  // Variables, since they win over every setting that could put another address on it.
+  const env = { ...ENV, GIT_AUTHOR_NAME: me.name, GIT_AUTHOR_EMAIL: me.email, GIT_COMMITTER_NAME: me.name, GIT_COMMITTER_EMAIL: me.email }
+  if ((await git(w, ['git', 'commit', '-q', '-F', '-'], { stdin: `${message}\n`, env })) === null) return null
+  const by = await git(w, ['git', 'log', '-1', '--format=%an%x00%ae%x00%cn%x00%ce'])
+  return by?.stdout.trim() === [me.name, me.email, me.name, me.email].join('\0') ? headOf(w) : null
 }
 
 export const uncommit = async (w: Work, head: string): Promise<boolean> => (await git(w, ['git', 'reset', '-q', '--soft', head])) !== null
 
 export async function changeOf(w: Work, head: string, sha: string): Promise<{ files: Changed[]; diff: string; isCut: boolean } | null> {
-  const common = ['--no-renames', '--no-ext-diff', '--no-textconv', '--abbrev=40', head, sha]
+  // As text and plain: a file marked binary, or a setting, must not hide a change from the person.
+  const common = ['--text', '--no-color', '--no-renames', '--no-ext-diff', '--no-textconv', '--abbrev=40', head, sha]
   const raw = await git(w, ['git', 'diff', '--raw', '-z', ...common])
   const patch = await git(w, ['git', 'diff', '-p', ...common])
   if (raw === null || patch === null) return null
@@ -163,8 +169,9 @@ export async function changeOf(w: Work, head: string, sha: string): Promise<{ fi
   return { files, diff: patch.stdout, isCut: patch.isStdoutTruncated === true }
 }
 
-export async function push(w: Work, o: { host: string; repo: string; ref: string }): Promise<'ok' | 'refused' | 'unknown'> {
-  const out = await tryRun(w.run, [...GIT, 'push', '--porcelain', '--', urlOf(o.host, o.repo), `HEAD:refs/heads/${o.ref}`], { cwd: w.dir, env: ENV, timeoutMs: PUSH_TIMEOUT_MS })
+// The commit by its name, not HEAD: what was shown is what is sent.
+export async function push(w: Work, o: { host: string; repo: string; ref: string; commit: string }): Promise<'ok' | 'refused' | 'unknown'> {
+  const out = await tryRun(w.run, [...GIT, 'push', '--porcelain', '--', urlOf(o.host, o.repo), `${o.commit}:refs/heads/${o.ref}`], { cwd: w.dir, env: ENV, timeoutMs: PUSH_TIMEOUT_MS })
   if (out === null) return 'unknown'
   if (out.exitCode === 0) return 'ok'
   return /^!/m.test(out.stdout) ? 'refused' : 'unknown'

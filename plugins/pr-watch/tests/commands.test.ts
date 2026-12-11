@@ -4,12 +4,13 @@ import { runCommand } from '../hooks/commands'
 import type { CommandContext } from '../hooks/commands'
 import { parseConfig } from '../hooks/config'
 import type { Notify, NotifyResult } from '../hooks/deps'
+import { jobKey } from '../hooks/job'
 import { listPosts, newPost, POST_PREFIX } from '../hooks/outbox'
 import { LOCK_KEY, REQUEST_PREFIX, STATE_KEY } from '../hooks/store'
 import type { Request } from '../hooks/types'
 import { Watcher } from '../hooks/watcher'
 import { searchArgv } from '../hooks/github'
-import { fakeClock, fakeRun, isAllowedWrite, isReadOnlyGh, item, lock, memoryKv, MIN, prNode, record, recordingNotify, searchPage, T0, watchState } from './support'
+import { fakeClock, fakeRun, isAllowedWrite, isReadOnlyGh, item, job, lock, memoryKv, MIN, prNode, record, recordingNotify, searchPage, T0, watchState } from './support'
 import type { RunAnswer } from './support'
 
 const K7 = 'github.com/acme/api#7'
@@ -170,8 +171,8 @@ test('start and stop go to the watcher; anything else is usage', async () => {
   ctx.watcher.stop = async () => 'stopped'
   expect(await runCommand('start', ctx)).toBe('started')
   expect(await runCommand('  stop  ', ctx)).toBe('stopped')
-  expect(await runCommand('frobnicate', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | handle <owner/repo#N | #N> | fix <owner/repo#N | #N> [push | drop] | setup')
-  expect(await runCommand('', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | handle <owner/repo#N | #N> | fix <owner/repo#N | #N> [push | drop] | setup')
+  expect(await runCommand('frobnicate', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | handle <owner/repo#N | #N> | fix [<owner/repo#N | #N> [push | drop]] | setup')
+  expect(await runCommand('', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | handle <owner/repo#N | #N> | fix [<owner/repo#N | #N> [push | drop]] | setup')
 })
 
 function gh(argv: string[]): RunAnswer | 'reject' {
@@ -546,7 +547,26 @@ test('fix shows the fix, only when typed', async () => {
   const w = world()
   expect(await runCommand('fix #8', w.ctx)).toBe('No fix for acme/api#8.')
   for (const args of ['fix #8 push', 'fix #8 drop']) expect(await runCommand(args, w.ctx)).toBe('No fix for acme/api#8.')
-  for (const args of ['fix', 'fix #8 x', 'fix #8 push now']) expect(await runCommand(args, w.ctx)).toContain('Usage: ')
+  expect(await runCommand('fix', w.ctx)).toBe('No fixes.')
+  for (const args of ['fix #8 x', 'fix #8 push now']) expect(await runCommand(args, w.ctx)).toContain('Usage: ')
   const other = world({ isTyped: false })
   for (const args of ['fix #8', 'fix #8 push', 'fix #8 drop']) expect(await runCommand(args, other.ctx)).toBe('Fixes can only be asked for by typing the command in Claude Code.')
+})
+
+test('a fix on a PR that is no longer watched can still be reached', async () => {
+  const w = world()
+  const gone = job({ pr: 'github.com/acme/old#99', repo: 'old', number: 99, stage: 'ready', replies: [{ ref: 'c1', text: 'No.', sent: 'no' }] })
+  w.kv.seed(jobKey(gone.pr), gone)
+  expect(await runCommand('fix', w.ctx)).toBe('acme/old#99: ready')
+  for (const ref of ['#99', 'acme/old#99']) expect(await runCommand(`fix ${ref}`, w.ctx)).toContain('Reply to alice:')
+  expect(await runCommand('fix #99 drop', w.ctx)).toBe('Thrown away.')
+  expect(await runCommand('fix #99', w.ctx)).toBe('No watched PR matches #99.')
+})
+
+test('a fix is picked over a watched PR of the same number, and two are told apart', async () => {
+  const w = world()
+  w.kv.seed(jobKey(K7), job({ stage: 'failed', why: 'x' }))
+  expect(await runCommand('fix #7', w.ctx)).toContain("Claude couldn't finish acme/api#7")
+  w.kv.seed(jobKey(W7), job({ pr: W7, owner: 'octo-org', repo: 'web' }))
+  expect(await runCommand('fix #7', w.ctx)).toContain('More than one watched PR is #7')
 })

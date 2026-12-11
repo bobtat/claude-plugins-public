@@ -42,6 +42,7 @@ Then:
 | `/pr-watch replies clear` | Removes the replies found not to have been posted |
 | `/pr-watch replies clear all` | Removes every unconfirmed reply, including any that could not be checked and may have been posted |
 | `/pr-watch handle <owner/repo#N or #N>` | Asks Claude to answer the PR's review comments. Prepares a commit and replies on this machine and tells you when they are ready; sends nothing |
+| `/pr-watch fix` | Lists the fixes there are |
 | `/pr-watch fix <owner/repo#N or #N>` | Shows what Claude prepared: the change, the replies, what it left to you, and anything to look at twice |
 | `/pr-watch fix <ref> push` | Asks you to confirm, then pushes the commit to the PR's branch and posts the replies |
 | `/pr-watch fix <ref> drop` | Throws it away |
@@ -67,7 +68,7 @@ alphabetical order, is shown:
 | `can't reach host` / `host timed out` | A network problem or a slow host |
 | `some orgs need SSO (host)` | An organisation's PRs are hidden until `gh` is authorised for its SSO |
 | `GitHub answered unexpectedly (host)` | The reply could not be read |
-| `1 fix ready` | Claude has prepared a fix; `/pr-watch fix` shows it. Shown as the next one is |
+| `1 fix ready` | Claude has prepared a fix; `/pr-watch fix` says for which PR. Shown as the next one is |
 | `1 reply unconfirmed` | GitHub did not confirm a reply you sent; `/pr-watch replies` checks it. Shown on its own when there is nothing else to show, and after the whole-line states below |
 | `notifications failing` | No notifier worked; `/pr-watch setup` shows why |
 

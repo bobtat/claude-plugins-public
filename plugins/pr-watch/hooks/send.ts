@@ -3,9 +3,10 @@ import { prName, stageText } from './fixer'
 import { dropJob, readJob, saveJob } from './job'
 import type { Held } from './job'
 import { newPost, sendPost } from './outbox'
-import type { Job, JobReply, PrRecord } from './types'
+import type { Job, JobReply } from './types'
 import { safeLine } from './view'
 import { push, readPr, removeDir } from './workspace'
+import type { PrRef } from './workspace'
 
 // Longer than a push and the replies after it can take between two saves.
 const SENDING_MS = 15 * 60_000
@@ -37,7 +38,7 @@ async function discard(ctx: SendContext, held: Held): Promise<boolean> {
 }
 
 // What keeps the change from being sent to the PR as it is now, if anything; and whether it is there already.
-async function look(ctx: SendContext, rec: PrRecord, job: Job): Promise<string | { isThere: boolean }> {
+async function look(ctx: SendContext, rec: PrRef, job: Job): Promise<string | { isThere: boolean }> {
   const name = prName(rec)
   const found = await readPr(ctx.run, rec, job.login)
   if (found === null) return `Couldn't read ${name} from GitHub. Nothing was sent.`
@@ -50,7 +51,7 @@ async function look(ctx: SendContext, rec: PrRecord, job: Job): Promise<string |
   return { isThere }
 }
 
-export async function sendFix(ctx: SendContext, rec: PrRecord): Promise<string> {
+export async function sendFix(ctx: SendContext, rec: PrRef): Promise<string> {
   const name = prName(rec)
   let held = await readJob(ctx.kv, rec.key)
   if (held === null || held === 'unreadable') return `No fix for ${name}.`
@@ -66,7 +67,7 @@ export async function sendFix(ctx: SendContext, rec: PrRecord): Promise<string> 
     if (typeof seen === 'string') return seen
     isPushed = seen.isThere
   }
-  const willPush = start.commit !== null && !isPushed
+  let willPush = start.commit !== null && !isPushed
   const toPost = start.replies.filter((r) => r.sent === 'no').length
   const isUnsure = start.replies.some((r) => r.sent === 'sending')
   if (!willPush && toPost === 0 && !isUnsure && !isPushed) return `There is nothing to send. To throw it away: /pr-watch fix ${name} drop`
@@ -80,13 +81,20 @@ export async function sendFix(ctx: SendContext, rec: PrRecord): Promise<string> 
     const answer = await ctx.ask(question, [DONT_SEND, yes, ...(willPush && toPost > 0 ? ['Push only'] : [])], 'Fix')
     if (answer === 'Push only' && willPush && toPost > 0) isPushOnly = true
     else if (answer !== yes) return 'Nothing was sent.'
+    // The dialog may have stood open for hours.
+    if (!start.isPushed) {
+      const seen = await look(ctx, rec, start)
+      if (typeof seen === 'string') return seen
+      isPushed ||= seen.isThere
+      willPush &&= !seen.isThere
+    }
   }
 
   held = await save(ctx, held, { stage: 'sending', isPushed })
   if (held === null) return OTHER_SESSION
 
   if (willPush) {
-    const pushed = await push({ run: ctx.run, dir: start.dir }, { host: start.host, repo: start.headRepo, ref: start.headRef })
+    const pushed = await push({ run: ctx.run, dir: start.dir }, { host: start.host, repo: start.headRepo, ref: start.headRef, commit: start.commit! })
     const isThere = pushed === 'ok' || (pushed === 'unknown' && (await readPr(ctx.run, rec, start.login))?.head === start.commit)
     if (!isThere) {
       await save(ctx, held, { stage: 'ready' })
@@ -110,7 +118,7 @@ export async function sendFix(ctx: SendContext, rec: PrRecord): Promise<string> 
 }
 
 // One at a time, each marked before it goes out: a reply found marked was cut short, and is never sent again.
-async function postReplies(ctx: SendContext, rec: PrRecord, first: Held): Promise<{ held: Held | null; count: number; notes: string[] }> {
+async function postReplies(ctx: SendContext, rec: PrRef, first: Held): Promise<{ held: Held | null; count: number; notes: string[] }> {
   const { job } = first
   const notes: string[] = []
   let held: Held | null = first
@@ -161,7 +169,7 @@ async function postReplies(ctx: SendContext, rec: PrRecord, first: Held): Promis
   return { held, count, notes }
 }
 
-export async function dropFix(ctx: SendContext, rec: PrRecord): Promise<string> {
+export async function dropFix(ctx: SendContext, rec: PrRef): Promise<string> {
   const name = prName(rec)
   const held = await readJob(ctx.kv, rec.key)
   if (held === null || held === 'unreadable') return `No fix for ${name}.`

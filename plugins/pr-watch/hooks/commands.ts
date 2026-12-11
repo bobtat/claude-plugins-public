@@ -1,16 +1,17 @@
 import type { Config } from './config'
 import type { Kv, Notify, Run } from './deps'
-import { showFix } from './fixer'
+import { prName, showFix } from './fixer'
 import type { Fixer } from './fixer'
 import { authArgv, loginArgv, orgsArgv, parseSearch, searchArgv } from './github'
 import { checkPost, clearAllPosts, countUnconfirmed, isSending, listPosts, newPost, POST_PREFIX, readPlaces, sendPost } from './outbox'
-import { jobStages } from './job'
+import { jobStages, listJobs } from './job'
 import { scanText } from './scan'
 import { dropFix, sendFix } from './send'
 import { addRequest, isStale, peekLock, peekState, peekStateOf } from './store'
 import type { PrRecord, WatchState } from './types'
 import { INVISIBLE, safeLine, statusText, visible } from './view'
 import type { Watcher } from './watcher'
+import type { PrRef } from './workspace'
 
 export interface CommandContext {
   watcher: Watcher; kv: Kv; run: Run; cfg: Config; notify: Notify; fixer: Fixer
@@ -23,7 +24,7 @@ export interface CommandContext {
   ask: (question: string, options: string[], header?: string) => Promise<string | null>   // null: dismissed
 }
 
-const USAGE = 'Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | handle <owner/repo#N | #N> | fix <owner/repo#N | #N> [push | drop] | setup'
+const USAGE = 'Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | handle <owner/repo#N | #N> | fix [<owner/repo#N | #N> [push | drop]] | setup'
 const REPLY_USAGE = 'Usage: /pr-watch reply <owner/repo#N | #N> post:<your text>'
 const MAX_REPLY = 20_000
 const PREVIEW_COLUMNS = 100
@@ -33,7 +34,7 @@ const SEARCH_TIMEOUT_MS = 60_000
 // Enterprise managed users carry an underscore and a short code.
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/
 
-const short = (r: PrRecord): string => `${r.owner}/${r.repo}#${r.number}`
+const short = (r: PrRef): string => `${r.owner}/${r.repo}#${r.number}`
 
 export async function runCommand(args: string, ctx: CommandContext): Promise<string> {
   const [verb = '', ...rest] = args.trim().split(/\s+/)
@@ -50,7 +51,7 @@ export async function runCommand(args: string, ctx: CommandContext): Promise<str
       return ctx.isTyped ? job(ctx) : '/pr-watch replies works only when you type it in Claude Code.'
     }
     case 'handle': return rest.length === 1 ? handle(rest[0]!, ctx) : USAGE
-    case 'fix': return rest.length === 1 || (rest.length === 2 && ['push', 'drop'].includes(rest[1]!)) ? fix(rest[0]!, rest[1], ctx) : USAGE
+    case 'fix': return rest.length === 0 ? fixes(ctx) : rest.length === 1 || (rest.length === 2 && ['push', 'drop'].includes(rest[1]!)) ? fix(rest[0]!, rest[1], ctx) : USAGE
     case 'setup': return setup(ctx)
     default: return USAGE
   }
@@ -65,20 +66,21 @@ async function status(ctx: CommandContext): Promise<string> {
   return text ?? 'Not watching anything yet.'
 }
 
-function matching(s: WatchState, ref: string): PrRecord[] | null {
+function matching<T extends PrRef>(records: T[], ref: string): T[] | null {
   const full = /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)#(\d+)$/.exec(ref)
   const bare = /^#?(\d+)$/.exec(ref)
   if (!full && !bare) return null
-  const records = Object.values(s.prs)
   if (bare) return records.filter((r) => r.number === Number(bare[1]))
   const [, owner, repo, n] = full!
   return records.filter((r) => r.number === Number(n)
     && r.owner.toLowerCase() === owner!.toLowerCase() && r.repo.toLowerCase() === repo!.toLowerCase())
 }
 
-function findPr(s: WatchState, ref: string, usage: string): { rec: PrRecord } | { text: string } {
+const findPr = (s: WatchState, ref: string, usage: string) => pick(Object.values(s.prs), ref, usage)
+
+function pick<T extends PrRef>(records: T[], ref: string, usage: string): { rec: T } | { text: string } {
   const shown = safeLine(ref, 60)
-  const found = matching(s, ref)
+  const found = matching(records, ref)
   if (found === null) return { text: usage }
   if (found.length === 0) return { text: `No watched PR matches ${shown}.` }
   if (found.length > 1) {
@@ -193,10 +195,21 @@ async function handle(ref: string, ctx: CommandContext): Promise<string> {
   return 'text' in found ? found.text : ctx.fixer.handle(found.rec, s)
 }
 
+const STAGES = { working: 'Claude is working on it', ready: 'ready', sending: 'being sent', failed: "Claude couldn't finish" }
+
+async function fixes(ctx: CommandContext): Promise<string> {
+  if (!ctx.isTyped) return NOT_TYPED
+  const stages = new Map((await jobStages(ctx.kv, await ctx.now())).map((j) => [j.pr, j.stage]))
+  const lines = (await listJobs(ctx.kv)).map((j) => `${prName(j)}: ${STAGES[stages.get(j.pr) ?? j.stage]}`)
+  return lines.length > 0 ? lines.join('\n') : 'No fixes.'
+}
+
 async function fix(ref: string, job: string | undefined, ctx: CommandContext): Promise<string> {
   if (!ctx.isTyped) return NOT_TYPED
   const s = visible(await peekState(ctx.kv), ctx.cfg.hosts)
-  const found = findPr(s, ref, USAGE)
+  // A fix outlives its PR's place in the list: the PR may be merged, or left out of the settings since.
+  const kept = (await listJobs(ctx.kv)).map((j): PrRef => ({ key: j.pr, host: j.host, owner: j.owner, repo: j.repo, number: j.number }))
+  const found = (matching(kept, ref) ?? []).length > 0 ? pick(kept, ref, USAGE) : findPr(s, ref, USAGE)
   if ('text' in found) return found.text
   return job === 'push' ? sendFix(ctx, found.rec) : job === 'drop' ? dropFix(ctx, found.rec) : showFix(ctx, found.rec, s)
 }
@@ -226,7 +239,7 @@ async function dismiss(ref: string, ctx: CommandContext): Promise<string> {
   return 'Dismissed; the list updates within about a minute.'
 }
 
-const hostsDiffer = (records: PrRecord[]): boolean => new Set(records.map((r) => r.host)).size > 1
+const hostsDiffer = (records: PrRef[]): boolean => new Set(records.map((r) => r.host)).size > 1
 
 async function gh(ctx: CommandContext, argv: string[], timeoutMs = GH_TIMEOUT_MS): Promise<{ exitCode: number; stdout: string; stderr: string } | null> {
   try {

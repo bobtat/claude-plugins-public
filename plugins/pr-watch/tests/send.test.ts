@@ -63,7 +63,7 @@ test('push and reply sends one push and each reply once', async () => {
   const t = mail()
   expect(await t.send()).toBe('Pushed to acme/api#7 and posted 2 replies.')
   expect(t.asked).toEqual([{ question: ASKS, options: ["Don't send", 'Push and reply', 'Push only'] }])
-  expect(t.pushes()).toEqual([['git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'push', '--porcelain', '--', 'https://github.com/acme/api.git', 'HEAD:refs/heads/fix-it']])
+  expect(t.pushes()).toEqual([['git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'push', '--porcelain', '--', 'https://github.com/acme/api.git', `${NEW}:refs/heads/fix-it`]])
   expect(t.posts().map((p) => [p.id, p.body.replace(/\n\n<!-- .*$/, '')])).toEqual([['T_1', `Fixed.${SIGNED}`], ['PR_7', `@bob Both.${SIGNED}`]])
   expect([t.stored(), t.removed()]).toEqual([undefined, [DIR]])
   t.run.calls.forEach((argv, i) => expect(isReadOnlyGh(argv) || isAllowedWrite(argv, t.run.inits[i]?.stdin) || isAllowedGit(argv) || argv[0] === 'rm').toBe(true))
@@ -107,7 +107,7 @@ test('what was not shown is not sent', async () => {
 
 test('a job at any other stage is not sent', async () => {
   const cases: [Job | string | null, string][] = [
-    [null, 'No fix for acme/api#7.'], ['junk', 'No fix for acme/api#7.'], [ready({ stage: 'working' }), 'Claude is still working on acme/api#7.'],
+    [null, 'No fix for acme/api#7.'], ['junk', 'No fix for acme/api#7.'], [ready({ stage: 'working' }), 'Claude is still working on acme/api#7. To stop it: /pr-watch fix acme/api#7 drop'],
     [ready({ stage: 'failed', why: 'x' }), "Claude couldn't finish acme/api#7: x. Ask again with /pr-watch handle acme/api#7."], [ready({ stage: 'sending', at: T0 - 15 * MIN + 1 }), 'Another session is sending this.'],
   ]
   for (const [stored, want] of cases) {
@@ -140,10 +140,10 @@ test('a push GitHub refuses leaves everything as it was', async () => {
 })
 
 test('a push with no clear answer is settled by looking', async () => {
-  const there = mail({ push: 'reject', pr: (n) => pull({ headRefOid: n === 1 ? HEAD : NEW }) })
+  const there = mail({ push: 'reject', pr: (n) => pull({ headRefOid: n <= 2 ? HEAD : NEW }) })
   expect(await there.send()).toBe('Pushed to acme/api#7 and posted 2 replies.')
   for (const second of [pull(), null]) {
-    const t = mail({ push: 'reject', pr: (n) => (n === 1 ? pull() : second) })
+    const t = mail({ push: 'reject', pr: (n) => (n <= 2 ? pull() : second) })
     expect(await t.send()).toBe("Couldn't confirm the push; nothing else was sent. Try again.")
     expect([t.posts(), t.stored()?.stage]).toEqual([[], 'ready'])
   }
@@ -246,4 +246,16 @@ test('a change that is already there with nothing to post just clears up', async
   const t = mail({ stored: ready({ replies: [] }), pr: () => pull({ headRefOid: NEW }) })
   expect(await t.send()).toBe('acme/api#7 already has this change.')
   expect([t.asked, t.pushes(), t.stored(), t.removed()]).toEqual([[], [], undefined, [DIR]])
+})
+
+test('a PR that closes or moves while the dialog is open gets nothing', async () => {
+  for (const [over, want] of [
+    [{ state: 'MERGED' }, 'acme/api#7 is no longer open; nothing was sent.'], [{ headRefOid: 'c'.repeat(40) }, 'acme/api#7 has changed since; nothing was sent. Ask again with /pr-watch handle acme/api#7.'],
+  ] as const) {
+    for (const [stored, ask] of [[ready(), 'Push and reply'], [ready({ commit: null, shown: 'replies' }), 'Post']] as const) {
+      const t = mail({ stored, ask, pr: (n) => pull(n === 1 ? {} : over) })
+      expect(await t.send()).toBe(want)
+      expect([t.asked.length, t.pushes(), t.posts(), t.stored()]).toEqual([1, [], [], stored])
+    }
+  }
 })

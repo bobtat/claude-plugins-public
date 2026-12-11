@@ -44,6 +44,7 @@ function shop(o: Over = {}) {
     if (has('rev-parse')) return { stdout: isCommitted ? NEW : HEAD }
     if (has('ls-files')) return { stdout: `100644 ${HEAD} 0\tsrc/app.ts\0` }
     if (has('--quiet')) return { exitCode: 1 }
+    if (has('log')) return { stdout: 'Me\0me@mail.example.test\0Me\0me@mail.example.test\n' }
     if (has('--raw')) return { stdout: `:100644 100644 ${HEAD} ${NEW} M\0src/app.ts\0` }
     if (has('-p')) return { stdout: o.diff ?? 'diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-one\n+two\n' }
     return {}
@@ -110,7 +111,7 @@ test('handle: each refusal has its words, and starts nothing', async () => {
 
 test('handle: an earlier job on the PR', async () => {
   const cases: [Partial<Job> | string, string][] = [
-    [{ stage: 'working' }, 'Claude is already working on acme/api#7.'], [{ stage: 'ready' }, 'A fix for acme/api#7 is ready: /pr-watch fix acme/api#7'],
+    [{ stage: 'working' }, 'Claude is already working on acme/api#7. To stop it: /pr-watch fix acme/api#7 drop'], [{ stage: 'ready' }, 'A fix for acme/api#7 is ready: /pr-watch fix acme/api#7'],
     [{ stage: 'sending' }, 'A fix for acme/api#7 is ready: /pr-watch fix acme/api#7'], ['junk', "Couldn't save the job, so nothing was started."],
   ]
   for (const [over, want] of cases) {
@@ -199,7 +200,8 @@ test('finish commits what was touched, as me, and says it is ready', async () =>
   await t.edit()
   expect(await t.finish()).toEqual({ result: 'Done.' })
   expect(t.stored()).toMatchObject({ stage: 'ready', commit: NEW, summary: 'Fix the check', replies: [{ ref: 'c1', text: 'Fixed.', sent: 'no' }], left: [] })
-  expect(t.run.calls.find((argv) => argv.includes('commit'))).toEqual(['git', '-c', 'user.name=Me', '-c', 'user.email=me@mail.example.test', 'commit', '-q', '-F', '-'])
+  expect(t.run.calls.find((argv) => argv.includes('commit'))).toEqual(['git', 'commit', '-q', '-F', '-'])
+  expect(t.run.inits[t.run.calls.findIndex((argv) => argv.includes('commit'))]?.env?.GIT_AUTHOR_EMAIL).toBe('me@mail.example.test')
   expect(t.run.calls.find((argv) => argv.includes('add'))).toEqual(['git', '--literal-pathspecs', 'add', '--', 'src/app.ts'])
   expect(t.notify.sent).toEqual([{ pr: K7, says: 'a fix is ready' }])
   await t.fixer.ended('agent-1')
@@ -313,7 +315,7 @@ test('fix shows everything that would be sent', async () => {
     replies: [{ ref: 'c1', text: 'Fixed.\nBoth.', sent: 'no' }], left: [{ ref: 'c2', text: 'Not sure.' }],
   }))
   expect(await show(t)).toBe([
-    'Fix the check (bbbbbbb)', '', 'diff --git a/src/app.ts b/src/app.ts', '--- a/src/app.ts', '+++ b/src/app.ts', '@@ -1 +1 @@', '-one', '+two', '', 'Reply to alice:', '  Fixed.', '  Both.', '',
+    'Fix the check (bbbbbbb)', '', 'Changes:', '  src/app.ts', '', 'diff --git a/src/app.ts b/src/app.ts', '--- a/src/app.ts', '+++ b/src/app.ts', '@@ -1 +1 @@', '-one', '+two', '', 'Reply to alice:', '  Fixed.', '  Both.', '',
     'Left to you, from bob:', '  Not sure.', '', '1 comment has arrived since.', '', 'To send it: /pr-watch fix acme/api#7 push · To throw it away: /pr-watch fix acme/api#7 drop',
   ].join('\n'))
   expect(t.stored()?.shown).toBe(NEW)
@@ -328,7 +330,7 @@ test('fix with replies only, risky changes, and each other stage', async () => {
   risky.kv.seed(jobKey(K7), job({ stage: 'ready', commit: NEW }))
   expect(await show(risky)).toContain('Look twice:\n  adds a network address or starts a program: src/app.ts')
   const cases: [Partial<Job>, string][] = [
-    [{ stage: 'working' }, 'Claude is still working on acme/api#7.'], [{ stage: 'failed', why: 'the branch just changed' }, "Claude couldn't finish acme/api#7: the branch just changed. Ask again with /pr-watch handle acme/api#7."],
+    [{ stage: 'working' }, 'Claude is still working on acme/api#7. To stop it: /pr-watch fix acme/api#7 drop'], [{ stage: 'failed', why: 'the branch just changed' }, "Claude couldn't finish acme/api#7: the branch just changed. Ask again with /pr-watch handle acme/api#7."],
   ]
   for (const [over, want] of cases) {
     t.kv.seed(jobKey(K7), job(over))
@@ -352,4 +354,34 @@ test('showing a fix again does not touch the job', async () => {
   const before = (await t.kv.getVersioned(jobKey(K7))).version
   await show(t)
   expect((await t.kv.getVersioned(jobKey(K7))).version).toBe(before)
+})
+
+test('fix shows every line of a reply', async () => {
+  const t = shop()
+  t.kv.seed(jobKey(K7), job({ stage: 'ready', replies: [{ ref: 'c1', text: `Fixed.${'\n'.repeat(80)}LAST`, sent: 'no' }], left: [{ ref: 'c1', text: `x${'\n'.repeat(80)}END` }] }))
+  const text = await show(t)
+  expect(text).toContain('  LAST')
+  expect(text).toContain('  END')
+  expect(text).not.toContain('more lines')
+})
+
+test('fix names every changed file, however long the diff', async () => {
+  const t = shop({
+    diff: `diff --git a/src/app.ts b/src/app.ts\n@@ -0,0 +1,900 @@\n${'+x\n'.repeat(900)}`,
+    fail: (argv) => (argv.includes('--raw') ? { stdout: `:000000 100644 ${HEAD} ${NEW} A\0a.test.ts\0:100644 100644 ${HEAD} ${NEW} M\0z.ts\0` } : undefined),
+  })
+  t.kv.seed(jobKey(K7), job({ stage: 'ready', commit: NEW }))
+  expect(await show(t)).toContain('Changes:\n  a.test.ts (new)\n  z.ts\n')
+})
+
+test('a session that ends fails its own unfinished job', async () => {
+  const t = shop()
+  await t.start()
+  await t.fixer.stop()
+  expect(t.stored()).toMatchObject({ stage: 'failed', why: 'its session ended' })
+  for (const over of [{ sessionId: 's2' }, { stage: 'ready' }] as Partial<Job>[]) {
+    t.kv.seed(jobKey(K7), job(over))
+    await t.fixer.stop()
+    expect(t.stored()).toEqual(job(over))
+  }
 })

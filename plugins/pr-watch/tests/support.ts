@@ -395,9 +395,9 @@ const REPO_URL = String.raw`https://[a-z0-9][a-z0-9.-]*/[\w-]+/[\w.-]+\.git`
 const HELPER = String.raw`git -c credential\.helper= -c credential\.helper=!gh auth git-credential`
 const GIT_FORMS = [
   `${HELPER} clone --depth 1 --single-branch --no-tags --no-recurse-submodules -c core\\.symlinks=false -c core\\.autocrlf=false -c core\\.longpaths=true --branch \\S+ -- ${REPO_URL} /\\S+/\\.pr-watch/jobs/[0-9a-f]{16}`,
-  `${HELPER} push --porcelain -- ${REPO_URL} HEAD:refs/heads/\\S+`,
-  'git rev-parse HEAD', 'git ls-files -s -z', 'git --literal-pathspecs add -- .+', 'git -c user\\.name=.+ -c user\\.email=\\S+ commit -q -F -',
-  'git diff (--raw -z|-p) --no-renames --no-ext-diff --no-textconv --abbrev=40 [0-9a-f]{40} [0-9a-f]{40}',
+  `${HELPER} push --porcelain -- ${REPO_URL} [0-9a-f]{40}:refs/heads/\\S+`,
+  'git rev-parse HEAD', 'git ls-files -s -z', 'git --literal-pathspecs add -- .+', 'git commit -q -F -', 'git log -1 --format=%an%x00%ae%x00%cn%x00%ce',
+  'git diff (--raw -z|-p) --text --no-color --no-renames --no-ext-diff --no-textconv --abbrev=40 [0-9a-f]{40} [0-9a-f]{40}',
   'git grep -n -I -F -e .+ --', 'git diff --cached --quiet', 'git reset -q --soft [0-9a-f]{40}',
 ].map((form) => new RegExp(`^${form}$`))
 // Every git command pr-watch may run, each spelled out.

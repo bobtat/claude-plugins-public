@@ -87,7 +87,7 @@ export async function readPlaces(run: Run, rec: PrRecord): Promise<{ places: Pla
   return { places: [{ subject: id, isThread: false, label: 'The conversation' }, ...offered], more: waiting.length - offered.length }
 }
 
-export function newPost(rec: PrRecord, place: Place, text: string, now: number): Post {
+export function newPost(rec: Pick<PrRecord, 'key' | 'host'>, place: Place, text: string, now: number): Post {
   return {
     version: 1, pr: rec.key, host: rec.host, subject: place.subject, isThread: place.isThread,
     text, marker: hex16(), at: now, isMissing: false,

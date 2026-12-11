@@ -11,7 +11,9 @@ const ME = { name: 'Me Person', email: 'me@mail.example.test' }
 const ENV = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_LFS_SKIP_SMUDGE: '1' }
 const HELPER = ['git', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential']
 const FROM = { host: 'github.com', repo: 'acme/api', ref: 'fix-it', head: HEAD, dir: DIR }
-const TO = { host: 'github.com', repo: 'acme/api', ref: 'fix-it' }
+const TO = { host: 'github.com', repo: 'acme/api', ref: 'fix-it', commit: NEW }
+const BY = { GIT_AUTHOR_NAME: ME.name, GIT_AUTHOR_EMAIL: ME.email, GIT_COMMITTER_NAME: ME.name, GIT_COMMITTER_EMAIL: ME.email }
+const LOG = `${ME.name}\0${ME.email}\0${ME.name}\0${ME.email}\n`
 
 const mine = { commit: { author: { name: ME.name, email: ME.email, user: { login: 'Me' } } } }
 const theirs = { commit: { author: { name: 'Bot', email: 'bot@mail.example.test', user: { login: 'bot' } } } }
@@ -106,18 +108,19 @@ test('tracked lists every whole entry with its mode', async () => {
 })
 
 test('commit stages those paths and commits as me', async () => {
-  const run = fakeRun((argv) => (argv.includes('--quiet') ? { exitCode: 1 } : { stdout: argv.includes('rev-parse') ? `${NEW}\n` : '' }))
+  const run = fakeRun((argv) => (argv.includes('--quiet') ? { exitCode: 1 } : { stdout: argv.includes('rev-parse') ? `${NEW}\n` : argv.includes('log') ? LOG : '' }))
   expect(await commit({ run, dir: DIR }, ME, 'Fix the check', ['src/app.ts', ':(top)x'])).toBe(NEW)
   expect(run.calls).toEqual([
     ['git', '--literal-pathspecs', 'add', '--', 'src/app.ts', ':(top)x'],
     ['git', 'diff', '--cached', '--quiet'],
-    ['git', '-c', 'user.name=Me Person', '-c', 'user.email=me@mail.example.test', 'commit', '-q', '-F', '-'],
+    ['git', 'commit', '-q', '-F', '-'],
+    ['git', 'log', '-1', '--format=%an%x00%ae%x00%cn%x00%ce'],
     ['git', 'rev-parse', 'HEAD'],
   ])
-  expect(run.inits[2]).toEqual({ cwd: DIR, env: ENV, stdin: 'Fix the check\n', timeoutMs: 60_000 })
+  expect(run.inits[2]).toEqual({ cwd: DIR, env: { ...ENV, ...BY }, stdin: 'Fix the check\n', timeoutMs: 60_000 })
   for (const argv of run.calls) expect(isAllowedGit(argv)).toBe(true)
-  for (const word of ['add', 'commit', 'rev-parse']) {
-    expect(await commit({ run: fakeRun((argv) => (argv.includes(word) ? { exitCode: 1 } : argv.includes('--quiet') ? { exitCode: 1 } : { stdout: NEW })), dir: DIR }, ME, 'x', ['a'])).toBe(null)
+  for (const word of ['add', 'commit', 'log', 'rev-parse']) {
+    expect(await commit({ run: fakeRun((argv) => (argv.includes(word) ? { exitCode: 1 } : argv.includes('--quiet') ? { exitCode: 1 } : { stdout: argv.includes('log') ? LOG : NEW })), dir: DIR }, ME, 'x', ['a'])).toBe(null)
   }
 })
 
@@ -150,7 +153,7 @@ test('changeOf gives the files and the diff', async () => {
 test('push runs exactly this, and never carries a force flag', async () => {
   const run = fakeRun(() => ({}))
   expect(await push({ run, dir: DIR }, TO)).toBe('ok')
-  expect(run.calls).toEqual([[...HELPER, 'push', '--porcelain', '--', 'https://github.com/acme/api.git', 'HEAD:refs/heads/fix-it']])
+  expect(run.calls).toEqual([[...HELPER, 'push', '--porcelain', '--', 'https://github.com/acme/api.git', `${NEW}:refs/heads/fix-it`]])
   expect(run.inits[0]).toEqual({ cwd: DIR, env: ENV, timeoutMs: 300_000 })
   expect(isAllowedGit(run.calls[0]!)).toBe(true)
   for (const arg of run.calls[0]!) expect(/force|^\+/.test(arg)).toBe(false)
@@ -185,4 +188,17 @@ test('removeDir removes a job folder and runs nothing for any other', async () =
   for (const dir of ['', '/', '/home/me', '/home/me/.pr-watch/jobs']) expect(await removeDir(run, 'linux', dir)).toBe(false)
   expect(run.calls).toHaveLength(2)
   expect(await removeDir(fakeRun(() => 'reject'), 'linux', DIR)).toBe(false)
+})
+
+test('a commit under any other name or address is not accepted', async () => {
+  for (const log of [LOG.replace('me@', 'home@'), `${ME.name}\0${ME.email}\0${ME.name}\0other@mail.example.test\n`, LOG.replace(ME.name, 'Somebody'), '']) {
+    const run = fakeRun((argv) => (argv.includes('--quiet') ? { exitCode: 1 } : { stdout: argv.includes('log') ? log : NEW }))
+    expect(await commit({ run, dir: DIR }, ME, 'x', ['a'])).toBe(null)
+  }
+})
+
+test('the diff is read whole, whatever the repository or the settings say', async () => {
+  const run = fakeRun(() => ({ stdout: '' }))
+  await changeOf({ run, dir: DIR }, HEAD, NEW)
+  for (const argv of run.calls) for (const flag of ['--text', '--no-color']) expect(argv).toContain(flag)
 })
