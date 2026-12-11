@@ -39,6 +39,10 @@ function itemBody(i: Item): string | null {
 function bodies(n: Notice): string[] {
   if ('test' in n) return ['Test notification']
   if ('summaryPrs' in n) return [`${n.summaryPrs} PRs need you`]
+  if ('says' in n) {
+    const m = PR_KEY.exec(n.pr)
+    return m ? [`${m[1]}: ${n.says}`] : []
+  }
   return n.items.map(itemBody).filter((b): b is string => b !== null)
 }
 

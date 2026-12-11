@@ -32,6 +32,8 @@ function world(o: { answer?: Parameters<typeof fakeRun>[0]; ask?: string | null;
   }
   let panels = 0
   const asked: { question: string; options: string[] }[] = []
+  const handled: string[] = []
+  const fixer = { handle: async (rec: { key: string }) => { handled.push(rec.key); return 'started' } } as unknown as CommandContext['fixer']
   const ctx: CommandContext = {
     watcher, kv, run, cfg, notify,
     isWatcher: () => o.isWatcher ?? false,
@@ -39,6 +41,7 @@ function world(o: { answer?: Parameters<typeof fakeRun>[0]; ask?: string | null;
     refresh: async () => void refreshed.push(applied.length),
     now: async () => T0,
     isTyped: o.isTyped ?? true,
+    fixer,
     ask: async (question, options) => {
       asked.push({ question, options })
       return o.ask ?? null
@@ -50,7 +53,7 @@ function world(o: { answer?: Parameters<typeof fakeRun>[0]; ask?: string | null;
     { dismissed: { [`feedback:${W7}:c1`]: T0 - MIN } },
   ))
   kv.seed(LOCK_KEY, lock({ heartbeat: T0 - MIN }))
-  return { kv, run, ctx, applied, refreshed, asked, panels: () => panels }
+  return { kv, run, ctx, applied, refreshed, asked, handled, panels: () => panels }
 }
 
 const settle = async () => {
@@ -167,8 +170,8 @@ test('start and stop go to the watcher; anything else is usage', async () => {
   ctx.watcher.stop = async () => 'stopped'
   expect(await runCommand('start', ctx)).toBe('started')
   expect(await runCommand('  stop  ', ctx)).toBe('stopped')
-  expect(await runCommand('frobnicate', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | setup')
-  expect(await runCommand('', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | setup')
+  expect(await runCommand('frobnicate', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | handle <owner/repo#N | #N> | fix <owner/repo#N | #N> [push | drop] | setup')
+  expect(await runCommand('', ctx)).toBe('Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | handle <owner/repo#N | #N> | fix <owner/repo#N | #N> [push | drop] | setup')
 })
 
 function gh(argv: string[]): RunAnswer | 'reject' {
@@ -526,4 +529,23 @@ test('replies says when a stored one cannot be read', async () => {
   expect(await runCommand('replies', c.ctx)).toBe([
     "1 stored reply can't be read.", '/pr-watch replies clear all removes every one of these; any of them may have been posted.',
   ].join('\n'))
+})
+
+test('handle hands a typed request to the fixer, and no other', async () => {
+  const w = world()
+  expect(await runCommand('handle #8', w.ctx)).toBe('started')
+  expect(w.handled).toEqual([K8])
+  for (const args of ['handle', 'handle #8 #9', 'handle x']) expect(await runCommand(args, w.ctx)).toContain('Usage: ')
+  expect(await runCommand('handle #99', w.ctx)).toBe('No watched PR matches #99.')
+  const other = world({ isTyped: false })
+  expect(await runCommand('handle #8', other.ctx)).toBe('Fixes can only be asked for by typing the command in Claude Code.')
+  expect(other.handled).toEqual([])
+})
+
+test('fix shows the fix, only when typed', async () => {
+  const w = world()
+  expect(await runCommand('fix #8', w.ctx)).toBe('No fix for acme/api#8.')
+  for (const args of ['fix', 'fix #8 x', 'fix #8 push now']) expect(await runCommand(args, w.ctx)).toContain('Usage: ')
+  const other = world({ isTyped: false })
+  expect(await runCommand('fix #8', other.ctx)).toBe('Fixes can only be asked for by typing the command in Claude Code.')
 })

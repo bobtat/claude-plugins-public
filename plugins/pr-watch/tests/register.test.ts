@@ -512,3 +512,30 @@ for (const kind of ['bridge', 'sdk', 'unclassified'] as const) {
     expect(d.runs.slice(before)).toEqual([])
   })
 }
+
+for (const kind of ['bridge', 'sdk'] as const) {
+  test(`register: handle and fix from ${kind} are refused`, async ($, on) => {
+    mock.clock(on, { now: T0 })
+    const kv = memoryKv()
+    kv.seed(STATE_KEY, watchState([record()], [item(K7)]))
+    storeOver(on, kv)
+    const d = desk(on)
+    await startSession($)
+    const before = d.runs.length
+    for (const args of ['handle #7', 'fix #7']) {
+      const r = await $.command.run({ command: 'pr-watch', args, origin: { kind }, presentation: { isFullscreen: false, columns: 160 } })
+      expect('text' in r && r.text).toBe('Fixes can only be asked for by typing the command in Claude Code.')
+    }
+    expect(d.runs.slice(before)).toEqual([])
+  })
+}
+
+test('register: the fixer\'s tools refuse the main conversation', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  storeOver(on, memoryKv())
+  desk(on)
+  await startSession($)
+  for (const name of ['list', 'read', 'search', 'edit', 'create', 'finish']) {
+    expect(await $.tool.call({ tool: `mcp__pr-watch__${name}`, path: 'x' } as never)).toMatchObject({ deny: "These tools are for pr-watch's own agent." })
+  }
+})

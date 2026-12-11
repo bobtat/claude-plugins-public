@@ -394,7 +394,7 @@ const GIT_FORMS = [
   `${HELPER} push --porcelain -- ${REPO_URL} HEAD:refs/heads/\\S+`,
   'git rev-parse HEAD', 'git ls-files -s -z', 'git --literal-pathspecs add -- .+', 'git -c user\\.name=.+ -c user\\.email=\\S+ commit -q -F -',
   'git diff (--raw -z|-p) --no-renames --no-ext-diff --no-textconv --abbrev=40 [0-9a-f]{40} [0-9a-f]{40}',
-  'git grep -n -I -F -e .+ --',
+  'git grep -n -I -F -e .+ --', 'git diff --cached --quiet', 'git reset -q --soft [0-9a-f]{40}',
 ].map((form) => new RegExp(`^${form}$`))
 // Every git command pr-watch may run, each spelled out.
 export const isAllowedGit = (argv: string[]): boolean => GIT_FORMS.some((form) => form.test(argv.join(' ')))

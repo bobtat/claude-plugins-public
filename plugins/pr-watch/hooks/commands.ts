@@ -1,5 +1,7 @@
 import type { Config } from './config'
 import type { Kv, Notify, Run } from './deps'
+import { showFix } from './fixer'
+import type { Fixer } from './fixer'
 import { authArgv, loginArgv, orgsArgv, parseSearch, searchArgv } from './github'
 import { checkPost, clearAllPosts, countUnconfirmed, isSending, listPosts, newPost, POST_PREFIX, readPlaces, sendPost } from './outbox'
 import { scanText } from './scan'
@@ -9,7 +11,7 @@ import { INVISIBLE, safeLine, statusText, visible } from './view'
 import type { Watcher } from './watcher'
 
 export interface CommandContext {
-  watcher: Watcher; kv: Kv; run: Run; cfg: Config; notify: Notify
+  watcher: Watcher; kv: Kv; run: Run; cfg: Config; notify: Notify; fixer: Fixer
   isWatcher: () => boolean
   openPanel: () => void
   refresh: () => Promise<void>
@@ -18,7 +20,7 @@ export interface CommandContext {
   ask: (question: string, options: string[]) => Promise<string | null>   // null: dismissed
 }
 
-const USAGE = 'Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | setup'
+const USAGE = 'Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | handle <owner/repo#N | #N> | fix <owner/repo#N | #N> [push | drop] | setup'
 const REPLY_USAGE = 'Usage: /pr-watch reply <owner/repo#N | #N> post:<your text>'
 const MAX_REPLY = 20_000
 const PREVIEW_COLUMNS = 100
@@ -44,6 +46,8 @@ export async function runCommand(args: string, ctx: CommandContext): Promise<str
       if (!job) return USAGE
       return ctx.isTyped ? job(ctx) : '/pr-watch replies works only when you type it in Claude Code.'
     }
+    case 'handle': return rest.length === 1 ? handle(rest[0]!, ctx) : USAGE
+    case 'fix': return rest.length === 1 ? fix(rest[0]!, ctx) : USAGE
     case 'setup': return setup(ctx)
     default: return USAGE
   }
@@ -174,6 +178,22 @@ async function clearAllReplies(ctx: CommandContext): Promise<string> {
   const removed = await clearAllPosts(ctx.kv, await ctx.now())
   if (removed === 0) return 'Nothing to remove.'
   return `Removed ${removed} ${removed === 1 ? 'reply' : 'replies'}. Any of them may have been posted.`
+}
+
+const NOT_TYPED = 'Fixes can only be asked for by typing the command in Claude Code.'
+
+async function handle(ref: string, ctx: CommandContext): Promise<string> {
+  if (!ctx.isTyped) return NOT_TYPED
+  const s = visible(await peekState(ctx.kv), ctx.cfg.hosts)
+  const found = findPr(s, ref, USAGE)
+  return 'text' in found ? found.text : ctx.fixer.handle(found.rec, s)
+}
+
+async function fix(ref: string, ctx: CommandContext): Promise<string> {
+  if (!ctx.isTyped) return NOT_TYPED
+  const s = visible(await peekState(ctx.kv), ctx.cfg.hosts)
+  const found = findPr(s, ref, USAGE)
+  return 'text' in found ? found.text : showFix(ctx, found.rec, s)
 }
 
 async function dismiss(ref: string, ctx: CommandContext): Promise<string> {

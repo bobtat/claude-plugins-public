@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { changeOf, clone, commit, isJobDir, jobDir, push, readPr, removeDir, tracked } from '../hooks/workspace'
+import { changeOf, clone, commit, isJobDir, jobDir, push, readPr, removeDir, tracked, uncommit } from '../hooks/workspace'
 import { fakeRun, isAllowedGit, isReadOnlyGh, record } from './support'
 import type { RunAnswer } from './support'
 
@@ -106,18 +106,34 @@ test('tracked lists every whole entry with its mode', async () => {
 })
 
 test('commit stages those paths and commits as me', async () => {
-  const run = fakeRun((argv) => ({ stdout: argv.includes('rev-parse') ? `${NEW}\n` : '' }))
+  const run = fakeRun((argv) => (argv.includes('--quiet') ? { exitCode: 1 } : { stdout: argv.includes('rev-parse') ? `${NEW}\n` : '' }))
   expect(await commit({ run, dir: DIR }, ME, 'Fix the check', ['src/app.ts', ':(top)x'])).toBe(NEW)
   expect(run.calls).toEqual([
     ['git', '--literal-pathspecs', 'add', '--', 'src/app.ts', ':(top)x'],
+    ['git', 'diff', '--cached', '--quiet'],
     ['git', '-c', 'user.name=Me Person', '-c', 'user.email=me@mail.example.test', 'commit', '-q', '-F', '-'],
     ['git', 'rev-parse', 'HEAD'],
   ])
-  expect(run.inits[1]).toEqual({ cwd: DIR, env: ENV, stdin: 'Fix the check\n', timeoutMs: 60_000 })
+  expect(run.inits[2]).toEqual({ cwd: DIR, env: ENV, stdin: 'Fix the check\n', timeoutMs: 60_000 })
   for (const argv of run.calls) expect(isAllowedGit(argv)).toBe(true)
   for (const word of ['add', 'commit', 'rev-parse']) {
-    expect(await commit({ run: fakeRun((argv) => (argv.includes(word) ? { exitCode: 1 } : { stdout: NEW })), dir: DIR }, ME, 'x', ['a'])).toBe(null)
+    expect(await commit({ run: fakeRun((argv) => (argv.includes(word) ? { exitCode: 1 } : argv.includes('--quiet') ? { exitCode: 1 } : { stdout: NEW })), dir: DIR }, ME, 'x', ['a'])).toBe(null)
   }
+})
+
+test('a commit of nothing is not made', async () => {
+  const run = fakeRun(() => ({ stdout: NEW }))
+  expect(await commit({ run, dir: DIR }, ME, 'x', ['a'])).toBe('nothing')
+  expect(run.calls.some((argv) => argv.includes('commit'))).toBe(false)
+  expect(await commit({ run: fakeRun((argv) => (argv.includes('--quiet') ? { exitCode: 128 } : {})), dir: DIR }, ME, 'x', ['a'])).toBe(null)
+})
+
+test('uncommit goes back to the head and keeps the files', async () => {
+  const run = fakeRun(() => ({}))
+  expect(await uncommit({ run, dir: DIR }, HEAD)).toBe(true)
+  expect(run.calls).toEqual([['git', 'reset', '-q', '--soft', HEAD]])
+  expect(isAllowedGit(run.calls[0]!)).toBe(true)
+  expect(await uncommit({ run: fakeRun(() => ({ exitCode: 1 })), dir: DIR }, HEAD)).toBe(false)
 })
 
 test('changeOf gives the files and the diff', async () => {

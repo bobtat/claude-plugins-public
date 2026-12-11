@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import type { Item } from './types'
+import type { Item, PrKey } from './types'
 
 export interface Kv {
   get(key: string): Promise<unknown>
@@ -12,7 +12,7 @@ export interface Kv {
 export type Run = (argv: string[], init?: { stdin?: string; timeoutMs?: number; cwd?: string; env?: Record<string, string> }) =>
   Promise<{ exitCode: number; stdout: string; stderr: string; isStdoutTruncated?: boolean }>
 export interface Clock { now(): Promise<number>; every(ms: number, fn: () => void): { cancel(): void } }
-export type Notice = { items: Item[] } | { summaryPrs: number } | { test: true }
+export type Notice = { items: Item[] } | { summaryPrs: number } | { test: true } | { pr: PrKey; says: string }
 export interface NotifyResult { ok: boolean; failures: { channel: string; exitCode: number | null; stderrLine: string }[] }
 export type Notify = (n: Notice) => Promise<NotifyResult>
 

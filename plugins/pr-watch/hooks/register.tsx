@@ -5,8 +5,10 @@ import { runCommand } from './commands'
 import type { CommandContext } from './commands'
 import { parseConfig } from './config'
 import type { Config } from './config'
-import { clockFrom, keptEvery, kvFrom, runFrom } from './deps'
+import { clockFrom, filesFrom, keptEvery, kvFrom, runFrom } from './deps'
 import type { Kept, Run } from './deps'
+import { TOOLS } from './bench'
+import { Fixer, FIXER_AGENT, TOOL_PREFIX } from './fixer'
 import { emptyState } from './items'
 import { makeNotify } from './notify'
 import { countUnconfirmed, hex16 } from './outbox'
@@ -26,7 +28,7 @@ const holderAtom = atom({ plugin: 'pr-watch', key: 'holder' } as const, '', { sh
 const NO_VIEW: PrWatchView = { state: emptyState(), lock: null, health: null, unconfirmed: 0 }
 const viewAtom = atom({ plugin: 'pr-watch', key: 'view' } as const, NO_VIEW, { shape: 'view-3' })
 
-interface App { ctx: CommandContext; watcher: Watcher; run: Run; platform: string; refresh: () => Promise<void>; timer: Kept; holder: string }
+interface App { ctx: CommandContext; watcher: Watcher; fixer: Fixer; run: Run; platform: string; refresh: () => Promise<void>; timer: Kept; holder: string }
 
 async function attempt<T>(job: () => Promise<T>, fallback: T): Promise<T> {
   try {
@@ -71,6 +73,17 @@ async function toastScript($: EngineInterface, run: Run, platform: string): Prom
   return out?.exitCode === 0 ? out.stdout.trim() : ''
 }
 
+async function homeOf($: EngineInterface): Promise<string> {
+  return await attempt(() => $.env.get('USERPROFILE'), undefined) || await attempt(() => $.env.get('HOME'), undefined) || ''
+}
+
+// Not before they are needed: every session would otherwise carry the tools in its prompt.
+async function startFixer($: EngineInterface, prompt: string): Promise<{ agentId?: string; deny?: string }> {
+  for (const tool of TOOLS) await $.tool.register(tool)
+  const { agent } = await $.agent.register(FIXER_AGENT)
+  return $.agent.spawn({ subagentType: agent, description: 'prepare review fixes', prompt })
+}
+
 async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Promise<App> {
   const kv = kvFrom($)
   const run = runFrom($)
@@ -83,6 +96,10 @@ async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Prom
   const uiNotify = async (text: string, title: string) => (await $.ui.notify(text, { title })).isSent
   const notify = makeNotify({ run, platform, scriptPath, cfg, uiNotify })
   const watcher = new Watcher({ kv, run, clock, notify, sessionId, machine, holder }, cfg)
+  const fixer = new Fixer({
+    kv, run, files: filesFrom($), notify, cfg, platform, sessionId, home: await homeOf($), newId: hex16,
+    now: () => $.clock.now(), spawn: (prompt) => startFixer($, prompt),
+  })
   const isWatcher = () => watcher.isRunning() || watcher.health().tookOver
 
   let lastView = ''
@@ -129,7 +146,7 @@ async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Prom
   const refresh = (): Promise<void> => (queue = queue.then(refreshOnce))
 
   const ctx: CommandContext = {
-    watcher, kv, run, cfg, notify, isWatcher, refresh,
+    watcher, kv, run, cfg, notify, fixer, isWatcher, refresh,
     openPanel: () => void $.ui.open(PANE).catch(() => {}),
     now: () => $.clock.now(),
     isTyped: false,
@@ -144,7 +161,7 @@ async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Prom
   if (!ended() && lock !== null && lock.holder === holder && !lock.released) {
     void watcher.resume().then(refresh, () => {})
   }
-  return { ctx, watcher, run, platform, refresh, timer: kept, holder }
+  return { ctx, watcher, fixer, run, platform, refresh, timer: kept, holder }
 }
 
 export const register: Register = (on, options) => {
@@ -162,8 +179,8 @@ export const register: Register = (on, options) => {
     ended = false
     await $.command.register({
       name: 'pr-watch',
-      description: 'Watch the pull requests you author: start, stop, status, dismiss <owner/repo#N>, reply <owner/repo#N> post:<text>, replies, setup',
-      argumentHint: '[start|stop|status|dismiss <ref>|reply <ref> post:<text>|replies|setup]',
+      description: 'Watch the pull requests you author: start, stop, status, dismiss <owner/repo#N>, reply <owner/repo#N> post:<text>, replies, handle <owner/repo#N>, fix <owner/repo#N>, setup',
+      argumentHint: '[start|stop|status|dismiss <ref>|reply <ref> post:<text>|replies|handle <ref>|fix <ref> [push, drop]|setup]',
     })
     booting ??= attempt(() => boot($, cfg, () => ended), null)
     app = await booting
@@ -206,6 +223,21 @@ export const register: Register = (on, options) => {
     const text = await attempt(() => runCommand(e.args, ctx), 'PR watch: that command failed; try again.')
     void app.refresh()
     return { text, isTextDisplayOnly: true }
+  })
+
+  on('tool.call', async (_$, e, next) => {
+    const tool = TOOLS.find((t) => TOOL_PREFIX + t.name === e.tool)
+    if (tool) return app ? app.fixer.call(e.agentId, tool.name, { ...e }) : { deny: 'pr-watch is not running.' }
+    // Claude Code may give an agent tools nobody listed for it.
+    if (e.agentId !== undefined && app?.fixer.isMine(e.agentId) && (e.tool as string) !== 'SubagentHandback') return { deny: 'That tool is not for this job.' }
+    return next(e)
+  })
+
+  on('agent.offer', { agent: 'pr-watch:fixer' }, () => ({ isOffered: false }))
+
+  on('turn.complete', async (_$, e, next) => {
+    if (app) void app.fixer.ended(e.agentId).catch(() => {})
+    return next(e)
   })
 
   on('ui.render', { component: 'Pane', requestId: 'pr-watch' }, async ($, e) => {

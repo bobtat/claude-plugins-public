@@ -136,11 +136,16 @@ export async function tracked(w: Work): Promise<Map<string, string> | null> {
   return found
 }
 
-export async function commit(w: Work, me: { name: string; email: string }, message: string, paths: string[]): Promise<string | null> {
+export async function commit(w: Work, me: { name: string; email: string }, message: string, paths: string[]): Promise<string | 'nothing' | null> {
   if ((await git(w, ['git', '--literal-pathspecs', 'add', '--', ...paths])) === null) return null
+  const staged = await tryRun(w.run, ['git', 'diff', '--cached', '--quiet'], { cwd: w.dir, env: ENV, timeoutMs: GIT_TIMEOUT_MS })
+  if (staged?.exitCode === 0) return 'nothing'
+  if (staged?.exitCode !== 1) return null
   const done = await git(w, ['git', '-c', `user.name=${me.name}`, '-c', `user.email=${me.email}`, 'commit', '-q', '-F', '-'], { stdin: `${message}\n` })
   return done === null ? null : headOf(w)
 }
+
+export const uncommit = async (w: Work, head: string): Promise<boolean> => (await git(w, ['git', 'reset', '-q', '--soft', head])) !== null
 
 export async function changeOf(w: Work, head: string, sha: string): Promise<{ files: Changed[]; diff: string; isCut: boolean } | null> {
   const common = ['--no-renames', '--no-ext-diff', '--no-textconv', '--abbrev=40', head, sha]
