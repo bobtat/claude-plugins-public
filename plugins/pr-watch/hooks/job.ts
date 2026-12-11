@@ -23,7 +23,7 @@ function asJob(v: unknown): Job | null {
     && isString(v.id) && /^[0-9a-f]{16}$/.test(v.id)
     && Number.isFinite(v.number) && Number.isFinite(v.at) && typeof v.isPushed === 'boolean'
     && isOneOf(v.stage, ['working', 'ready', 'sending', 'failed'])
-    && isEvery(v.left, isString)
+    && isEvery(v.left, (l) => isObject(l) && isString(l.ref) && isString(l.text))
     && isEvery(v.comments, (c) => isObject(c) && isString(c.ref) && isString(c.id) && isString(c.author) && (c.threadId === null || isString(c.threadId)))
     && isEvery(v.replies, (r) => isObject(r) && isString(r.ref) && isString(r.text) && isOneOf(r.sent, ['no', 'sending', 'yes']))
   return ok ? (v as unknown as Job) : null

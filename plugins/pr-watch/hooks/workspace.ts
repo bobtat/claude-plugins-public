@@ -42,7 +42,7 @@ const text = (v: unknown): string => (typeof v === 'string' ? v : '')
 const nodesOf = (v: unknown): Json[] => (isObject(v) && Array.isArray(v.nodes) ? v.nodes.filter(isObject) : [])
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
 
-async function exec(run: Run, argv: string[], init: Parameters<Run>[1]): Promise<Awaited<ReturnType<Run>> | null> {
+async function tryRun(run: Run, argv: string[], init: Parameters<Run>[1]): Promise<Awaited<ReturnType<Run>> | null> {
   try {
     return await run(argv, init)
   } catch {
@@ -51,7 +51,7 @@ async function exec(run: Run, argv: string[], init: Parameters<Run>[1]): Promise
 }
 
 async function git(w: Work, argv: string[], init: Parameters<Run>[1] = {}): Promise<Awaited<ReturnType<Run>> | null> {
-  const out = await exec(w.run, argv, { cwd: w.dir, env: ENV, timeoutMs: GIT_TIMEOUT_MS, ...init })
+  const out = await tryRun(w.run, argv, { cwd: w.dir, env: ENV, timeoutMs: GIT_TIMEOUT_MS, ...init })
   return out?.exitCode === 0 ? out : null
 }
 
@@ -69,7 +69,7 @@ function identity(commits: Json[], login: string): Found['me'] {
 
 // Null when GitHub could not say, or said something no command should be built from.
 export async function readPr(run: Run, rec: PrRecord, login: string): Promise<Found | null> {
-  const out = await exec(run, [
+  const out = await tryRun(run, [
     'gh', 'api', 'graphql', '--hostname', rec.host, '-f', 'query=' + PR_QUERY,
     '-f', 'owner=' + rec.owner, '-f', 'repo=' + rec.repo, '-F', 'n=' + String(rec.number),
   ], { timeoutMs: READ_TIMEOUT_MS })
@@ -108,7 +108,7 @@ export async function clone(
   run: Run, o: { host: string; repo: string; ref: string; head: string; dir: string },
 ): Promise<'ok' | 'failed' | 'moved'> {
   if (!isJobDir(o.dir)) return 'failed'
-  const out = await exec(run, [
+  const out = await tryRun(run, [
     ...GIT, 'clone', '--depth', '1', '--single-branch', '--no-tags', '--no-recurse-submodules',
     // A link checked out as a plain file cannot lead out of the clone; the files keep the bytes they have on GitHub.
     '-c', 'core.symlinks=false', '-c', 'core.autocrlf=false', '-c', 'core.longpaths=true',
@@ -159,7 +159,7 @@ export async function changeOf(w: Work, head: string, sha: string): Promise<{ fi
 }
 
 export async function push(w: Work, o: { host: string; repo: string; ref: string }): Promise<'ok' | 'refused' | 'unknown'> {
-  const out = await exec(w.run, [...GIT, 'push', '--porcelain', '--', urlOf(o.host, o.repo), `HEAD:refs/heads/${o.ref}`], { cwd: w.dir, env: ENV, timeoutMs: PUSH_TIMEOUT_MS })
+  const out = await tryRun(w.run, [...GIT, 'push', '--porcelain', '--', urlOf(o.host, o.repo), `HEAD:refs/heads/${o.ref}`], { cwd: w.dir, env: ENV, timeoutMs: PUSH_TIMEOUT_MS })
   if (out === null) return 'unknown'
   if (out.exitCode === 0) return 'ok'
   return /^!/m.test(out.stdout) ? 'refused' : 'unknown'
@@ -169,7 +169,7 @@ export async function removeDir(run: Run, platform: string, dir: string): Promis
   if (!isJobDir(dir)) return false
   // The path goes in a variable: PowerShell would read it as code on the command line.
   const out = platform === 'windows'
-    ? await exec(run, ['powershell', '-NoProfile', '-NonInteractive', '-Command', 'Remove-Item -LiteralPath $env:PRW_DIR -Recurse -Force'], { env: { ...ENV, PRW_DIR: dir }, timeoutMs: REMOVE_TIMEOUT_MS })
-    : await exec(run, ['rm', '-rf', '--', dir], { timeoutMs: REMOVE_TIMEOUT_MS })
+    ? await tryRun(run, ['powershell', '-NoProfile', '-NonInteractive', '-Command', 'Remove-Item -LiteralPath $env:PRW_DIR -Recurse -Force'], { env: { ...ENV, PRW_DIR: dir }, timeoutMs: REMOVE_TIMEOUT_MS })
+    : await tryRun(run, ['rm', '-rf', '--', dir], { timeoutMs: REMOVE_TIMEOUT_MS })
   return out?.exitCode === 0
 }

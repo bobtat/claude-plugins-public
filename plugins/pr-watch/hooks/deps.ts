@@ -68,6 +68,10 @@ export function kvFrom($: EngineInterface): Kv {
   }
 }
 
+// Newer than the type library the mod is checked against.
+export const fromBase64 = (s: string): Uint8Array => (Uint8Array as unknown as { fromBase64(s: string): Uint8Array }).fromBase64(s)
+export const toBase64 = (bytes: Uint8Array): string => (bytes as unknown as { toBase64(): string }).toBase64()
+
 // Bytes as base64, so nothing is decoded wrongly on the way.
 export interface Files {
   read(path: string): Promise<string>

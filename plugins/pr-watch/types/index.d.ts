@@ -100,7 +100,7 @@ export interface Job {
   prNode: string; login: string
   head: string; headRef: string; headRepo: string   // SHA, branch, owner/repo
   comments: JobComment[]
-  left: string[]                       // refs the fixer leaves to the person
+  left: { ref: string; text: string }[]   // what the fixer leaves to the person, and why
   summary: string
   commit: string | null                // null: replies only
   shown: string | null                 // the commit, or 'replies', last shown to the person
