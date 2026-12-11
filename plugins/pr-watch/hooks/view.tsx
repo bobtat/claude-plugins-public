@@ -2,7 +2,7 @@ import type { Elements, RenderSurface } from 'claude-code'
 
 import type { Run } from './deps'
 import { isStale } from './store'
-import type { Health, HostError, Item, ItemKind, Lock, PrKey, PrRecord, PrWatchView, WatchState } from './types'
+import type { Health, HostError, Item, ItemKind, Job, Lock, PrKey, PrRecord, PrWatchView, WatchState } from './types'
 import { verdict } from './verdict'
 
 const MIN = 60_000
@@ -99,6 +99,9 @@ const CATEGORY: Record<ItemKind, string> = {
 }
 export const category = (kind: string): string => (CATEGORY as Record<string, string>)[kind] ?? 'update'
 
+// What Claude can be asked to handle.
+export const isHandled = (i: Item): boolean => i.kind === 'feedback' || i.kind === 'pending-at-start'
+
 export interface Groups {
   needs: { rec: PrRecord; items: Item[] }[]
   waiting: PrRecord[]
@@ -150,11 +153,15 @@ export function visible(s: WatchState, hosts: string[]): WatchState {
 const repliesNote = (n: number): string => `${n} ${n === 1 ? 'reply' : 'replies'} unconfirmed`
 
 export function statusText(
-  s: WatchState, lock: Lock | null, health: Health | null, now: number, pollMinutes: number, newer = false, unconfirmed = 0,
+  s: WatchState, lock: Lock | null, health: Health | null, now: number, pollMinutes: number, newer = false, unconfirmed = 0, ready = 0,
 ): string | undefined {
   const text = watchText(s, lock, health, now, pollMinutes, newer)
-  if (unconfirmed === 0) return text
-  return safeLine(`${text ?? 'PR watch:'}${text === undefined ? ' ' : ' · '}${repliesNote(unconfirmed)}`, STATUS_COLUMNS)
+  const notes = [
+    ...(ready > 0 ? [`${ready} ${ready === 1 ? 'fix' : 'fixes'} ready`] : []),
+    ...(unconfirmed > 0 ? [repliesNote(unconfirmed)] : []),
+  ].join(' · ')
+  if (notes === '') return text
+  return safeLine(text === undefined ? `PR watch: ${notes}` : `${text} · ${notes}`, STATUS_COLUMNS)
 }
 
 function watchText(
@@ -208,6 +215,16 @@ export interface PanelProps {
   view: PrWatchView; now: number; hosts: string[]; columns: number
   rebaseApproved: boolean
   onOpen: (url: string) => void
+  onHandle: (pr: PrKey) => void
+}
+
+function jobText(stage: Job['stage'], rec: PrRecord): string {
+  switch (stage) {
+    case 'working': return 'Claude is working'
+    case 'ready': return safeLine(`fix ready: /pr-watch fix ${rec.owner}/${rec.repo}#${rec.number}`, LABEL_COLUMNS)
+    case 'sending': return 'being sent'
+    case 'failed': return "Claude couldn't finish"
+  }
 }
 
 export function Panel(el: Els, p: PanelProps) {
@@ -224,7 +241,8 @@ export function Panel(el: Els, p: PanelProps) {
   }
   const titleColumns = Math.max(10, Math.min(TITLE_COLUMNS, p.columns - 2))
 
-  const row = (rec: PrRecord, what: string, since: number) => {
+  const row = (rec: PrRecord, what: string, since: number, mayHandle = false) => {
+    const stage = p.view.jobs.find((j) => j.pr === rec.key)?.stage
     const head = safeLine(`${rec.owner}/${rec.repo} #${rec.number}`, 60)
     const url = linkFor(rec.url, p.hosts)
     const title = safeLine(rec.title, titleColumns) + (rec.isTruncated ? ' (partial)' : '')
@@ -232,8 +250,9 @@ export function Panel(el: Els, p: PanelProps) {
       <Box flexDirection="column">
         <Box flexDirection="row">
           {url ? <Link href={url} label={head} /> : <Text>{head}</Text>}
-          <Text dimColor>{` · ${what} · ${age(p.now - since)} `}</Text>
+          <Text dimColor>{` · ${what} · ${stage === undefined ? age(p.now - since) : jobText(stage, rec)} `}</Text>
           {url && <Button key={`open ${rec.key}`} label="Open" onPress={() => p.onOpen(url)} />}
+          {mayHandle && (stage === undefined || stage === 'failed') && <Button key={`handle ${rec.key}`} label="Handle" onPress={() => p.onHandle(rec.key)} />}
         </Box>
         <Text dimColor>{`  ${title}`}</Text>
       </Box>
@@ -248,7 +267,7 @@ export function Panel(el: Els, p: PanelProps) {
   const isAuto = g.needs.some(({ rec, items }) => items.some((i) => verdict(i, rec, p.rebaseApproved).auto))
   const needs = g.needs.map(({ rec, items }) => {
     const labels = new Set(items.map((i) => label(i, rec, p.rebaseApproved)))
-    return row(rec, safeLine([...labels].join(', '), LABEL_COLUMNS), oldest(items))
+    return row(rec, safeLine([...labels].join(', '), LABEL_COLUMNS), oldest(items), items.some(isHandled))
   })
   const waiting = g.waiting.map((rec) => row(rec, 'awaiting review', rec.firstSeen))
   const quiet = g.quiet.map((rec) => row(rec, rec.decision === 'APPROVED' ? 'approved' : 'changes requested', rec.firstSeen))

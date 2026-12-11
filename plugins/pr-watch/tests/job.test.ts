@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { claimJob, dropJob, isOver, JOB_PREFIX, jobKey, listJobs, readJob, saveJob, WORKING_MS } from '../hooks/job'
+import { claimJob, dropJob, jobStages, isOver, JOB_PREFIX, jobKey, listJobs, readJob, saveJob, WORKING_MS } from '../hooks/job'
 import type { Held } from '../hooks/job'
 import { job, memoryKv, T0 } from './support'
 
@@ -97,4 +97,11 @@ test('listJobs skips the unreadable, and answers [] when the store fails', async
   expect((await listJobs(kv)).map((j) => j.pr)).toEqual([P8, P7])
   kv.keys = async () => { throw new Error('no') }
   expect(await listJobs(kv)).toEqual([])
+})
+
+test('jobStages says where each has got to, and a dead one as failed', async () => {
+  const kv = memoryKv()
+  kv.seed(jobKey(P7), job({ at: T0 - WORKING_MS }))
+  kv.seed(jobKey(P8), job({ pr: P8, stage: 'ready' }))
+  expect(await jobStages(kv, T0)).toEqual([{ pr: P7, stage: 'failed' }, { pr: P8, stage: 'ready' }])
 })

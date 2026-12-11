@@ -12,8 +12,9 @@ import { Fixer, FIXER_AGENT, TOOL_PREFIX } from './fixer'
 import { emptyState } from './items'
 import { makeNotify } from './notify'
 import { countUnconfirmed, hex16 } from './outbox'
-import { peekLock, peekStateOf } from './store'
-import type { PrWatchView } from './types'
+import { jobStages } from './job'
+import { peekLock, peekState, peekStateOf } from './store'
+import type { PrKey, PrWatchView } from './types'
 import { groups, openUrl, Panel, statusText, visible } from './view'
 import { Watcher } from './watcher'
 
@@ -25,8 +26,8 @@ const MACHINE = /^[A-Za-z0-9._-]{1,64}$/
 // Change a tag when that value's fields change: a reload then reads what the
 // old code stored as absent instead of misreading it.
 const holderAtom = atom({ plugin: 'pr-watch', key: 'holder' } as const, '', { shape: 'holder-1' })
-const NO_VIEW: PrWatchView = { state: emptyState(), lock: null, health: null, unconfirmed: 0 }
-const viewAtom = atom({ plugin: 'pr-watch', key: 'view' } as const, NO_VIEW, { shape: 'view-3' })
+const NO_VIEW: PrWatchView = { state: emptyState(), lock: null, health: null, unconfirmed: 0, jobs: [] }
+const viewAtom = atom({ plugin: 'pr-watch', key: 'view' } as const, NO_VIEW, { shape: 'view-4' })
 
 interface App { ctx: CommandContext; watcher: Watcher; fixer: Fixer; run: Run; platform: string; refresh: () => Promise<void>; timer: Kept; holder: string }
 
@@ -84,6 +85,17 @@ async function startFixer($: EngineInterface, prompt: string): Promise<{ agentId
   return $.agent.spawn({ subagentType: agent, description: 'prepare review fixes', prompt })
 }
 
+// A press is the person's own request, as a typed command is.
+async function pressHandle($: EngineInterface, app: App, pr: PrKey): Promise<void> {
+  const text = await attempt(async () => {
+    const s = visible(await peekState(app.ctx.kv), app.ctx.cfg.hosts)
+    const rec = s.prs[pr]
+    return rec ? app.fixer.handle(rec, s) : 'That PR is no longer watched.'
+  }, 'PR watch: that failed; try again.')
+  $.ui.toast(text)
+  void app.refresh()
+}
+
 async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Promise<App> {
   const kv = kvFrom($)
   const run = runFrom($)
@@ -117,10 +129,10 @@ async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Prom
         // The next refresh tries again.
       }
       const state = visible(stored.state, cfg.hosts)
-      const unconfirmed = await countUnconfirmed(kv, now)
+      const [unconfirmed, jobs] = [await countUnconfirmed(kv, now), await jobStages(kv, now)]
       const health = isWatcher() ? watcher.health() : null
-      $.ui.status(statusText(state, lock, health, now, cfg.pollMinutes, stored.newer, unconfirmed))
-      const view: PrWatchView = { state, lock, health, unconfirmed }
+      $.ui.status(statusText(state, lock, health, now, cfg.pollMinutes, stored.newer, unconfirmed, jobs.filter((j) => j.stage === 'ready').length))
+      const view: PrWatchView = { state, lock, health, unconfirmed, jobs }
       // The heartbeat moves every minute and the panel does not show it.
       const json = JSON.stringify({ ...view, lock: lock && { ...lock, heartbeat: 0 } })
       if (json !== lastView) {
@@ -247,6 +259,9 @@ export const register: Register = (on, options) => {
     const onOpen = (url: string) => {
       if (current) void openUrl(current.run, current.platform, url)
     }
-    return Panel($.ui.resolve(e), { view, now, hosts: cfg.hosts, columns: e.props.bodyColumns, rebaseApproved: cfg.rebaseApproved, onOpen })
+    const onHandle = (pr: PrKey) => {
+      if (current) void pressHandle($, current, pr)
+    }
+    return Panel($.ui.resolve(e), { view, now, hosts: cfg.hosts, columns: e.props.bodyColumns, rebaseApproved: cfg.rebaseApproved, onOpen, onHandle })
   })
 }

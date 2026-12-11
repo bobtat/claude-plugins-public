@@ -284,6 +284,7 @@ export interface Desk {
   notified: { text: string; title?: string }[]
   runs: string[][]
   commands: string[]
+  toasts: string[]
   lastStatus(): string | undefined
 }
 
@@ -294,7 +295,7 @@ export function desk(on: On, o: {
   run?: (argv: string[]) => RunAnswer | 'reject' | undefined
 } = {}): Desk {
   const d: Desk = {
-    status: [], opened: [], notified: [], runs: [], commands: [],
+    status: [], opened: [], notified: [], runs: [], commands: [], toasts: [],
     lastStatus: () => d.status[d.status.length - 1],
   }
   on('ui.status', (_$, e) => {
@@ -305,7 +306,10 @@ export function desk(on: On, o: {
     d.opened.push(e.id)
     return { value: { isPlaced: true } }
   })
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_$, e) => {
+    d.toasts.push(e.text)
+    return { value: undefined }
+  })
   on('ui.notify', (_$, e) => {
     d.notified.push({ text: e.text, title: e.title })
     return { value: { isSent: false, reason: 'no-channel' } }

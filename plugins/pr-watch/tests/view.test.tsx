@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { memoryKv, desk, item, lock, MIN, PANE, record, startSession, storeOver, T0, watchState } from './support'
+import { memoryKv, desk, item, job, lock, MIN, PANE, record, startSession, storeOver, T0, watchState } from './support'
+import { jobKey } from '../hooks/job'
 import { newPost, POST_PREFIX } from '../hooks/outbox'
 import { linkFor, openerArgv, safeLine, statusText, visible } from '../hooks/view'
 import type { Health, HostError, HostErrorKind, Item, ItemKind } from '../hooks/types'
@@ -329,7 +330,7 @@ test('links and open buttons only for https URLs on configured hosts', async ($,
     const ui = await $.ui.mount({ ...PANE, surface })
     const links = await ui.findAll({ type: 'Link' })
     expect(links.map((l) => l.props.href)).toEqual(['https://github.com/acme/api/pull/7'])
-    const buttons = await ui.findAll({ type: 'Button' })
+    const buttons = await ui.findAll({ type: 'Button', text: /^Open$/ })
     expect(buttons).toHaveLength(1)
     expect((await ui.find({ type: 'Text', text: /acme\/api #8/ }))?.text).toContain('acme/api #8')
     expect((await ui.find({ type: 'Text', text: /octo-org\/web #9/ }))?.text).toContain('octo-org/web #9')
@@ -479,3 +480,56 @@ for (const [name, prs] of [['beside the list', [record()]], ['with nothing watch
     expect(texts[texts.length - 1]).toBe('1 reply unconfirmed: /pr-watch replies')
   })
 }
+
+test('the status line counts fixes that are ready', () => {
+  const at = (l: ReturnType<typeof lock> | null, ready: number, unconfirmed = 0) => statusText(l ? busy() : watchState([]), l, null, T0, 5, false, unconfirmed, ready)
+  expect(at(fresh, 1)).toBe('PR watch: 1 need you · 1 waiting · 1 fix ready')
+  expect(at(fresh, 2, 1)).toBe('PR watch: 1 need you · 1 waiting · 2 fixes ready · 1 reply unconfirmed')
+  expect(at(null, 1)).toBe('PR watch: 1 fix ready')
+  expect(at(null, 0)).toBeUndefined()
+})
+
+async function panelWith($: Parameters<typeof startSession>[0], on: Parameters<typeof storeOver>[0], items: Item[], stage?: Parameters<typeof job>[0]) {
+  mock.clock(on, { now: T0 })
+  const kv = memoryKv()
+  kv.seed('state', watchState([record()], items))
+  kv.seed('lock', fresh)
+  if (stage) kv.seed(jobKey(K7), job(stage))
+  storeOver(on, kv)
+  const d = desk(on)
+  await startSession($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const buttons = (await ui.findAll({ type: 'Button' })).map((b) => b.props.label)
+  const texts = (await ui.findAll({ type: 'Text' })).map((t) => t.text)
+  return { ui, buttons, texts, d }
+}
+
+for (const [name, kinds, stage, want] of [
+  ['feedback', ['feedback'], undefined, true], ['comments there at the start', ['pending-at-start'], undefined, true], ['feedback and a stranger', ['untrusted-comment', 'feedback'], undefined, true],
+  ['a stranger alone', ['untrusted-comment'], undefined, false], ['a conflict', ['conflict'], undefined, false], ['work under way', ['feedback'], { stage: 'working' }, false],
+  ['a fix that is ready', ['feedback'], { stage: 'ready' }, false], ['a fix that failed', ['feedback'], { stage: 'failed' }, true],
+] as const) {
+  test(`the Handle button, with ${name}`, async ($, on) => {
+    const { ui, buttons } = await panelWith($, on, kinds.map((k) => item(K7, k)), stage)
+    expect(buttons.includes('Handle')).toBe(want)
+    await ui.unmount()
+  })
+}
+
+for (const [stage, want] of [
+  ['working', 'Claude is working'], ['ready', 'fix ready: /pr-watch fix acme/api#7'], ['sending', 'being sent'], ['failed', "Claude couldn't finish"],
+] as const) {
+  test(`a row says its fix is ${stage}`, async ($, on) => {
+    const { ui, texts } = await panelWith($, on, [item(K7)], { stage })
+    expect(texts.some((t) => t.includes(`· ${want} `))).toBe(true)
+    await ui.unmount()
+  })
+}
+
+test('pressing Handle asks for a fix in this session', async ($, on) => {
+  const { ui, d: { toasts } } = await panelWith($, on, [item(K7, 'feedback', { commentIds: ['C_1'] })])
+  await ui.press({ key: `handle ${K7}` })
+  for (let i = 0; i < 50 && toasts.length === 0; i++) await Promise.resolve()
+  expect(toasts).toEqual(["Couldn't read acme/api#7 from GitHub."])
+  await ui.unmount()
+})

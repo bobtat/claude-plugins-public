@@ -4,6 +4,7 @@ import { showFix } from './fixer'
 import type { Fixer } from './fixer'
 import { authArgv, loginArgv, orgsArgv, parseSearch, searchArgv } from './github'
 import { checkPost, clearAllPosts, countUnconfirmed, isSending, listPosts, newPost, POST_PREFIX, readPlaces, sendPost } from './outbox'
+import { jobStages } from './job'
 import { scanText } from './scan'
 import { dropFix, sendFix } from './send'
 import { addRequest, isStale, peekLock, peekState, peekStateOf } from './store'
@@ -59,7 +60,8 @@ async function status(ctx: CommandContext): Promise<string> {
   ctx.openPanel()
   const [{ state, newer }, lock, now] = await Promise.all([peekStateOf(ctx.kv), peekLock(ctx.kv), ctx.now()])
   const health = ctx.isWatcher() ? ctx.watcher.health() : null
-  const text = statusText(visible(state, ctx.cfg.hosts), lock, health, now, ctx.cfg.pollMinutes, newer, await countUnconfirmed(ctx.kv, now))
+  const ready = (await jobStages(ctx.kv, now)).filter((j) => j.stage === 'ready').length
+  const text = statusText(visible(state, ctx.cfg.hosts), lock, health, now, ctx.cfg.pollMinutes, newer, await countUnconfirmed(ctx.kv, now), ready)
   return text ?? 'Not watching anything yet.'
 }
 

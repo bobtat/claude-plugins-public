@@ -10,7 +10,7 @@ import { claimJob, isOver, listJobs, readJob, saveJob } from './job'
 import type { Held } from './job'
 import { scanText } from './scan'
 import type { Item, Job, PrKey, PrRecord, WatchState } from './types'
-import { INVISIBLE, safeLine } from './view'
+import { INVISIBLE, isHandled, safeLine } from './view'
 import { changeOf, clone, commit, jobDir, readPr, removeDir, tracked, uncommit } from './workspace'
 import type { Found, FoundComment } from './workspace'
 
@@ -53,7 +53,6 @@ interface Current { job: Job; bench: Bench; found: Found; people: string[]; agen
 export const prName = (r: { owner: string; repo: string; number: number }): string => safeLine(`${r.owner}/${r.repo}#${r.number}`, 80)
 
 const liveItems = (s: WatchState, pr: PrKey): Item[] => s.items.filter((i) => i.pr === pr && !(i.id in s.dismissed))
-export const isHandled = (i: Item): boolean => i.kind === 'feedback' || i.kind === 'pending-at-start'
 const idsToHandle = (s: WatchState, pr: PrKey): Set<string> => new Set(liveItems(s, pr).filter(isHandled).flatMap((i) => i.commentIds))
 
 export function fixerPrompt(rec: PrRecord, comments: FoundComment[], refs: string[], nonce: string): string {

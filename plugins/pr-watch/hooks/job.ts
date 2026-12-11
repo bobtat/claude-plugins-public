@@ -57,6 +57,11 @@ export async function listJobs(kv: Kv): Promise<Job[]> {
   }
 }
 
+// For showing: one that died with its session counts as failed.
+export async function jobStages(kv: Kv, now: number): Promise<{ pr: PrKey; stage: Job['stage'] }[]> {
+  return (await listJobs(kv)).map((job) => ({ pr: job.pr, stage: isOver(job, now) ? 'failed' : job.stage }))
+}
+
 // Rejects when the store does.
 export async function claimJob(kv: Kv, job: Job, now: number): Promise<boolean> {
   if ((await kv.set(jobKey(job.pr), job, 0)).isSet) return true
