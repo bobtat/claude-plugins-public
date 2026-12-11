@@ -302,6 +302,13 @@ export class Fixer {
   }
 }
 
+// Null for a job that is ready, or being sent.
+export function stageText(job: Job, name: string): string | null {
+  if (job.stage === 'working') return `Claude is still working on ${name}.`
+  if (job.stage === 'failed') return `Claude couldn't finish ${name}: ${job.why}. Ask again with /pr-watch handle ${name}.`
+  return null
+}
+
 const DIFF_LINES = 400
 const REPLY_LINES = 60
 
@@ -311,8 +318,8 @@ export async function showFix(d: { kv: Kv; run: Run }, rec: PrRecord, s: WatchSt
   const held = await readJob(d.kv, rec.key)
   if (held === null || held === 'unreadable') return `No fix for ${name}.`
   const { job } = held
-  if (job.stage === 'working') return `Claude is still working on ${name}.`
-  if (job.stage === 'failed') return `Claude couldn't finish ${name}: ${job.why}. Ask again with /pr-watch handle ${name}.`
+  const stage = stageText(job, name)
+  if (stage !== null) return stage
 
   const lines: string[] = []
   if (job.commit === null) lines.push('Replies only; no files changed.')
@@ -331,7 +338,9 @@ export async function showFix(d: { kv: Kv; run: Run }, rec: PrRecord, s: WatchSt
   const known = new Set(job.comments.map((c) => c.id))
   const arrived = [...idsToHandle(s, rec.key)].filter((id) => !known.has(id)).length
   if (arrived > 0) lines.push('', `${arrived} ${arrived === 1 ? 'comment has' : 'comments have'} arrived since.`)
-  if ((await saveJob(d.kv, held, { ...job, shown: job.commit ?? 'replies' })) === null) return `The fix for ${name} just changed; try again.`
+  const shown = job.commit ?? 'replies'
+  // Only when it must: a save would cut short a session that is sending this.
+  if (job.shown !== shown && (await saveJob(d.kv, held, { ...job, shown })) === null) return `The fix for ${name} just changed; try again.`
   lines.push('', `To send it: /pr-watch fix ${name} push · To throw it away: /pr-watch fix ${name} drop`)
   return lines.join('\n')
 }

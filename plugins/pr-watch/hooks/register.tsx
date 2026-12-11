@@ -146,7 +146,7 @@ async function boot($: EngineInterface, cfg: Config, ended: () => boolean): Prom
   const refresh = (): Promise<void> => (queue = queue.then(refreshOnce))
 
   const ctx: CommandContext = {
-    watcher, kv, run, cfg, notify, fixer, isWatcher, refresh,
+    watcher, kv, run, cfg, notify, fixer, platform, isWatcher, refresh,
     openPanel: () => void $.ui.open(PANE).catch(() => {}),
     now: () => $.clock.now(),
     isTyped: false,
@@ -218,7 +218,7 @@ export const register: Register = (on, options) => {
       ...app.ctx,
       openPanel: () => void $.ui.open(PANE).catch(() => {}),
       isTyped: e.origin.kind === 'composer',
-      ask: (question, choices) => attempt<string | null>(() => $.ui.ask(question, { options: choices, header: 'Reply' }), null),
+      ask: (question, choices, header = 'Reply') => attempt<string | null>(() => $.ui.ask(question, { options: choices, header }), null),
     }
     const text = await attempt(() => runCommand(e.args, ctx), 'PR watch: that command failed; try again.')
     void app.refresh()

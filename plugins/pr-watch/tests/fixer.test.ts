@@ -345,3 +345,11 @@ test('fix marks hidden characters and long changes', () => {
   expect(shownLines(`a${String.fromCharCode(0x202e)}b\tc${String.fromCharCode(27)}\r\nd\n`, 9)).toEqual(['a·b    c·', 'd'])
   expect(shownLines('1\n2\n3\n4', 2, ' there')).toEqual(['1', '2', '… 2 more lines there'])
 })
+
+test('showing a fix again does not touch the job', async () => {
+  const t = shop()
+  t.kv.seed(jobKey(K7), job({ stage: 'sending', commit: NEW, shown: NEW }))
+  const before = (await t.kv.getVersioned(jobKey(K7))).version
+  await show(t)
+  expect((await t.kv.getVersioned(jobKey(K7))).version).toBe(before)
+})

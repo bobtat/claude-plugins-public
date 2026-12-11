@@ -41,7 +41,7 @@ function world(o: { answer?: Parameters<typeof fakeRun>[0]; ask?: string | null;
     refresh: async () => void refreshed.push(applied.length),
     now: async () => T0,
     isTyped: o.isTyped ?? true,
-    fixer,
+    fixer, platform: 'linux',
     ask: async (question, options) => {
       asked.push({ question, options })
       return o.ask ?? null
@@ -545,7 +545,8 @@ test('handle hands a typed request to the fixer, and no other', async () => {
 test('fix shows the fix, only when typed', async () => {
   const w = world()
   expect(await runCommand('fix #8', w.ctx)).toBe('No fix for acme/api#8.')
+  for (const args of ['fix #8 push', 'fix #8 drop']) expect(await runCommand(args, w.ctx)).toBe('No fix for acme/api#8.')
   for (const args of ['fix', 'fix #8 x', 'fix #8 push now']) expect(await runCommand(args, w.ctx)).toContain('Usage: ')
   const other = world({ isTyped: false })
-  expect(await runCommand('fix #8', other.ctx)).toBe('Fixes can only be asked for by typing the command in Claude Code.')
+  for (const args of ['fix #8', 'fix #8 push', 'fix #8 drop']) expect(await runCommand(args, other.ctx)).toBe('Fixes can only be asked for by typing the command in Claude Code.')
 })

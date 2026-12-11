@@ -5,6 +5,7 @@ import type { Fixer } from './fixer'
 import { authArgv, loginArgv, orgsArgv, parseSearch, searchArgv } from './github'
 import { checkPost, clearAllPosts, countUnconfirmed, isSending, listPosts, newPost, POST_PREFIX, readPlaces, sendPost } from './outbox'
 import { scanText } from './scan'
+import { dropFix, sendFix } from './send'
 import { addRequest, isStale, peekLock, peekState, peekStateOf } from './store'
 import type { PrRecord, WatchState } from './types'
 import { INVISIBLE, safeLine, statusText, visible } from './view'
@@ -16,8 +17,9 @@ export interface CommandContext {
   openPanel: () => void
   refresh: () => Promise<void>
   now: () => Promise<number>
+  platform: string
   isTyped: boolean                                                     // the person entered this command themselves
-  ask: (question: string, options: string[]) => Promise<string | null>   // null: dismissed
+  ask: (question: string, options: string[], header?: string) => Promise<string | null>   // null: dismissed
 }
 
 const USAGE = 'Usage: /pr-watch start | stop | status | dismiss <owner/repo#N | #N> | reply <owner/repo#N | #N> post:<text> | replies [clear [all]] | handle <owner/repo#N | #N> | fix <owner/repo#N | #N> [push | drop] | setup'
@@ -47,7 +49,7 @@ export async function runCommand(args: string, ctx: CommandContext): Promise<str
       return ctx.isTyped ? job(ctx) : '/pr-watch replies works only when you type it in Claude Code.'
     }
     case 'handle': return rest.length === 1 ? handle(rest[0]!, ctx) : USAGE
-    case 'fix': return rest.length === 1 ? fix(rest[0]!, ctx) : USAGE
+    case 'fix': return rest.length === 1 || (rest.length === 2 && ['push', 'drop'].includes(rest[1]!)) ? fix(rest[0]!, rest[1], ctx) : USAGE
     case 'setup': return setup(ctx)
     default: return USAGE
   }
@@ -189,11 +191,12 @@ async function handle(ref: string, ctx: CommandContext): Promise<string> {
   return 'text' in found ? found.text : ctx.fixer.handle(found.rec, s)
 }
 
-async function fix(ref: string, ctx: CommandContext): Promise<string> {
+async function fix(ref: string, job: string | undefined, ctx: CommandContext): Promise<string> {
   if (!ctx.isTyped) return NOT_TYPED
   const s = visible(await peekState(ctx.kv), ctx.cfg.hosts)
   const found = findPr(s, ref, USAGE)
-  return 'text' in found ? found.text : showFix(ctx, found.rec, s)
+  if ('text' in found) return found.text
+  return job === 'push' ? sendFix(ctx, found.rec) : job === 'drop' ? dropFix(ctx, found.rec) : showFix(ctx, found.rec, s)
 }
 
 async function dismiss(ref: string, ctx: CommandContext): Promise<string> {
