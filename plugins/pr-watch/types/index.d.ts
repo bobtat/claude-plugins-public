@@ -82,6 +82,31 @@ export interface Post {
   at: number                           // when it was sent
   isMissing: boolean                   // looked for on GitHub and not found
 }
+export interface JobComment {          // no body: those are only ever in the prompt
+  ref: string                          // 'c1', what the fixer calls it
+  id: string; author: string
+  threadId: string | null
+}
+export interface JobReply { ref: string; text: string; sent: 'no' | 'sending' | 'yes' }
+// A fix the person asked for, from when it starts until it is sent or thrown away.
+export interface Job {
+  version: 1
+  id: string                           // 16 hex; the folder's name
+  pr: PrKey; host: string; owner: string; repo: string; number: number
+  dir: string; sessionId: string; agentId: string | null
+  at: number                           // when its stage last changed
+  stage: 'working' | 'ready' | 'sending' | 'failed'
+  why: string                          // for failed; fixed words only
+  prNode: string; login: string
+  head: string; headRef: string; headRepo: string   // SHA, branch, owner/repo
+  comments: JobComment[]
+  left: string[]                       // refs the fixer leaves to the person
+  summary: string
+  commit: string | null                // null: replies only
+  shown: string | null                 // the commit, or 'replies', last shown to the person
+  isPushed: boolean
+  replies: JobReply[]
+}
 export type PollStage = 'reading state' | 'reading requests' | 'polling' | 'saving' | 'notifying'
 // pollFailing: where the last poll threw, or null
 export interface Health { saveFailedAt: number | null; notifyFailing: boolean; tookOver: boolean; pollFailing: PollStage | null }

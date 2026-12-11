@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import type { Clock, Kv, Notice, Notify, NotifyResult, Run } from '../hooks/deps'
-import type { CommentRef, Item, ItemKind, Lock, PrKey, PrRecord, PrSnapshot, WatchState } from '../hooks/types'
+import type { CommentRef, Item, ItemKind, Job, Lock, PrKey, PrRecord, PrSnapshot, WatchState } from '../hooks/types'
 
 const copy = (value: unknown): unknown => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)))
 
@@ -225,6 +225,16 @@ export function record(over: Partial<PrRecord> = {}): PrRecord {
 export function item(pr: PrKey, kind: ItemKind = 'feedback', over: Partial<Item> = {}): Item {
   const anchor = over.anchor ?? 'c1'
   return { id: `${kind}:${pr}:${anchor}`, pr, kind, reason: kind, anchor, commentIds: [], since: T0 - 30 * MIN, ...over }
+}
+
+export function job(over: Partial<Job> = {}): Job {
+  return {
+    version: 1, id: '0123456789abcdef', pr: 'github.com/acme/api#7', host: 'github.com', owner: 'acme', repo: 'api', number: 7,
+    dir: '/home/me/.pr-watch/jobs/0123456789abcdef', sessionId: 's1', agentId: 'agent-1', at: T0, stage: 'working', why: '',
+    prNode: 'PR_7', login: 'me', head: 'a'.repeat(40), headRef: 'fix-it', headRepo: 'acme/api',
+    comments: [{ ref: 'c1', id: 'C_1', author: 'alice', threadId: 'T_1' }], left: [], summary: '', commit: null, shown: null,
+    isPushed: false, replies: [], ...over,
+  }
 }
 
 export function watchState(records: PrRecord[], items: Item[] = [], over: Partial<WatchState> = {}): WatchState {
