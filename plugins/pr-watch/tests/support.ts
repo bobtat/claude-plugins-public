@@ -387,6 +387,18 @@ export function isAllowedWrite(argv: string[], stdin: string | undefined): boole
     && keys(sent.variables) === 'body,id' && isText(sent.variables!.id) && isText(sent.variables!.body)
 }
 
+const REPO_URL = String.raw`https://[a-z0-9][a-z0-9.-]*/[\w-]+/[\w.-]+\.git`
+const HELPER = String.raw`git -c credential\.helper= -c credential\.helper=!gh auth git-credential`
+const GIT_FORMS = [
+  `${HELPER} clone --depth 1 --single-branch --no-tags --no-recurse-submodules -c core\\.symlinks=false -c core\\.autocrlf=false -c core\\.longpaths=true --branch \\S+ -- ${REPO_URL} /\\S+/\\.pr-watch/jobs/[0-9a-f]{16}`,
+  `${HELPER} push --porcelain -- ${REPO_URL} HEAD:refs/heads/\\S+`,
+  'git rev-parse HEAD', 'git ls-files -s -z', 'git --literal-pathspecs add -- .+', 'git -c user\\.name=.+ -c user\\.email=\\S+ commit -q -F -',
+  'git diff (--raw -z|-p) --no-renames --no-ext-diff --no-textconv --abbrev=40 [0-9a-f]{40} [0-9a-f]{40}',
+  'git grep -n -I -F -e .+ --',
+].map((form) => new RegExp(`^${form}$`))
+// Every git command pr-watch may run, each spelled out.
+export const isAllowedGit = (argv: string[]): boolean => GIT_FORMS.some((form) => form.test(argv.join(' ')))
+
 export const command = ($: Engine, args: string): Promise<string> =>
   $.command.run({
     command: 'pr-watch', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 160 },

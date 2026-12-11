@@ -9,8 +9,8 @@ export interface Kv {
   del(key: string, ifVersion?: number): Promise<boolean>
   keys(): Promise<string[]>
 }
-export type Run = (argv: string[], init?: { stdin?: string; timeoutMs?: number }) =>
-  Promise<{ exitCode: number; stdout: string; stderr: string }>
+export type Run = (argv: string[], init?: { stdin?: string; timeoutMs?: number; cwd?: string; env?: Record<string, string> }) =>
+  Promise<{ exitCode: number; stdout: string; stderr: string; isStdoutTruncated?: boolean }>
 export interface Clock { now(): Promise<number>; every(ms: number, fn: () => void): { cancel(): void } }
 export type Notice = { items: Item[] } | { summaryPrs: number } | { test: true }
 export interface NotifyResult { ok: boolean; failures: { channel: string; exitCode: number | null; stderrLine: string }[] }
@@ -65,6 +65,21 @@ export function kvFrom($: EngineInterface): Kv {
       return (await $.store.delete(key, { ifVersion })).isDeleted
     },
     keys: () => $.store.keys(),
+  }
+}
+
+// Bytes as base64, so nothing is decoded wrongly on the way.
+export interface Files {
+  read(path: string): Promise<string>
+  write(path: string, base64: string): Promise<void>
+  size(path: string): Promise<number>
+}
+
+export function filesFrom($: EngineInterface): Files {
+  return {
+    read: async (path) => (await $.fs.read(path, { as: 'bytes' })).base64,
+    write: (path, base64) => $.fs.write(path, { base64 }),
+    size: async (path) => (await $.fs.stat(path)).size,
   }
 }
 
