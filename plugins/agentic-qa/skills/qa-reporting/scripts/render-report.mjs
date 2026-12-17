@@ -9,9 +9,15 @@
 // people's machines. So nothing passes through as HTML. Every character of the report
 // and of the evidence is escaped, the few constructs that become markup are built here,
 // and the page forbids scripts and anything fetched from elsewhere.
+//
+// It also checks what step-results.md records as observed against the evidence, and
+// says what it found on the page, in evidence-check.md and in what it prints. That part
+// of the page is this script's and not the reporter's: a step whose entry the evidence
+// does not back is shown so whatever the report says of it. See check-evidence.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {CHECK_FILE, checkEvidence, checkFile, evidenceFile} from './check-evidence.mjs';
 
 const IMAGE_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp'};
 // A text evidence file is shown whole up to this size, and cut with a note beyond it.
@@ -19,6 +25,7 @@ export const TEXT_LIMIT = 200_000;
 // An image larger than this is named, not embedded: the page has to open.
 export const IMAGE_LIMIT = 8_000_000;
 export const WITHHELD = 'evidence withheld — contains a credential, see the working directory';
+export const UNBACKED = '⚠ not backed by evidence';
 const CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'";
 
 export const escapeHtml = text => String(text).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -47,23 +54,6 @@ export function sensitiveSteps(results) {
     else if (step && /^\s*[-*]\s*\*{0,2}Sensitive:?\*{0,2}:?\s*yes\b/i.test(line)) steps.add(step);
   }
   return steps;
-}
-
-// An evidence file is embedded only if it really is inside the run's evidence folder.
-// The report is written by a model from text the system under test supplied, so a path
-// in it is a claim: `evidence/../../../home/me/.ssh/id_rsa` must embed nothing.
-function evidenceFile(dir, relative) {
-  const root = path.join(dir, 'evidence');
-  let real;
-  try {
-    real = fs.realpathSync(path.resolve(dir, relative));
-    const inside = path.relative(fs.realpathSync(root), real);
-    if (inside === '' || inside.startsWith('..') || path.isAbsolute(inside)) return null;
-    if (!fs.statSync(real).isFile()) return null;
-  } catch {
-    return null;
-  }
-  return real;
 }
 
 function renderEvidence(dir, relative, counts) {
@@ -102,11 +92,21 @@ function cells(row) {
   return body.split(/(?<!\\)\|/).map(cell => cell.replace(/\\\|/g, '|').trim());
 }
 
-const verdictClass = text => /✅|\bpass(ed)?\b/i.test(text) ? 'pass' : /❌|\bfail(ed)?\b/i.test(text) ? 'fail' : /⏳|⏭|❔|⏸|⚠️|👁|blocked|skipped|not verified|paused|observed/i.test(text) ? 'open' : '';
+// A verdict cell is coloured by the verdict it leads with, not by any word in it:
+// "skipped — depends on S2, which failed" is not a failure, and "not verified —
+// recorded as pass" is not a pass.
+const verdictClass = text => {
+  const first = /✅|❌|⏳|⏭|❔|⏸|⚠️|👁|\b(?:not verified|pass(?:ed)?|fail(?:ed)?|blocked|skipped|paused|observed|pending)\b/i.exec(text)?.[0].toLowerCase();
+  if (!first) return '';
+  return first === '✅' || first.startsWith('pass') ? 'pass' : first === '❌' || first.startsWith('fail') ? 'fail' : 'open';
+};
 
 // Markdown to HTML for the constructs the report template uses: headings, paragraphs,
-// lists, tables, fenced code, rules. Anything else is shown as escaped text.
-export function renderBody(markdown, dir, sensitive = new Set(), counts = {images: 0, texts: 0, withheld: 0, missing: 0}) {
+// lists, tables, fenced code, rules. Anything else is shown as escaped text. Given the
+// evidence check, a step it found unbacked is marked in any table that gives the step a
+// verdict and under the step's own heading, whether or not the report says so itself.
+export function renderBody(markdown, dir, sensitive = new Set(), counts = {images: 0, texts: 0, withheld: 0, missing: 0}, check = null) {
+  const unbacked = check?.unbacked ?? new Map();
   const lines = String(markdown).replace(/\r\n?/g, '\n').split('\n');
   const out = [];
   let step = null;
@@ -135,6 +135,8 @@ export function renderBody(markdown, dir, sensitive = new Set(), counts = {image
       const stepHead = level === 2 ? /^(S\d+)\b/.exec(heading[2]) : null;
       if (level <= 2) step = stepHead ? stepHead[1] : null;
       out.push(`<h${level}${stepHead ? ` id="${stepHead[1].toLowerCase()}"` : ''}>${inline(heading[2])}</h${level}>`);
+      const found = stepHead && unbacked.get(stepHead[1]);
+      if (found) out.push(`<p class="unbacked">${escapeHtml(`Evidence check: recorded as ${found.verdict}, ${UNBACKED.slice(2)} — ${found.problems.join('; ')}`)}</p>`);
       continue;
     }
     if (/^\s*\|/.test(line)) {
@@ -145,8 +147,15 @@ export function renderBody(markdown, dir, sensitive = new Set(), counts = {image
       const ruled = rows.length > 1 && rows[1].every(cell => /^:?-{1,}:?$/.test(cell));
       const head = ruled ? rows[0] : null;
       const body = ruled ? rows.slice(2) : rows;
-      out.push('<table>' + (head ? `<thead><tr>${head.map(cell => `<th>${inline(cell)}</th>`).join('')}</tr></thead>` : '')
-        + `<tbody>${body.map(row => `<tr>${row.map((cell, n) => { const kind = /verdict/i.test(head?.[n] ?? '') ? verdictClass(cell) : ''; return `<td${kind ? ` class="${kind}"` : ''}>${inline(cell)}</td>`; }).join('')}</tr>`).join('')}</tbody></table>`);
+      const stepColumn = head ? head.findIndex(cell => /^step$/i.test(cell)) : -1;
+      const cell = (row, text, n) => {
+        if (!/verdict/i.test(head?.[n] ?? '')) return `<td>${inline(text)}</td>`;
+        const flag = unbacked.has((row[stepColumn] ?? '').toUpperCase()) && !/not backed/i.test(text);
+        const kind = flag ? 'open' : verdictClass(text);
+        return `<td${kind ? ` class="${kind}"` : ''}>${inline(text)}${flag ? ` — ${escapeHtml(UNBACKED)}` : ''}</td>`;
+      };
+      out.push('<table>' + (head ? `<thead><tr>${head.map(text => `<th>${inline(text)}</th>`).join('')}</tr></thead>` : '')
+        + `<tbody>${body.map(row => `<tr>${row.map((text, n) => cell(row, text, n)).join('')}</tr>`).join('')}</tbody></table>`);
       continue;
     }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
@@ -191,12 +200,25 @@ code,pre{font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}cod
 pre{background:#f3f5f7;padding:10px 12px;border-radius:6px;overflow-x:auto;white-space:pre-wrap;word-break:break-word}
 figure{margin:.6em 0}figcaption{font-size:.85em;color:#57606a;margin:.2em 0}img{max-width:100%;border:1px solid #d8dee4;border-radius:4px}
 .evidence-note{font-size:.9em;color:#8a4b00;margin:.3em 0}ul,ol{padding-left:1.4em}a{color:#0b57d0}
-@media (prefers-color-scheme:dark){body{color:#e6e9ed;background:#15181c}th,pre,code{background:#22272e}th,td,img,h2{border-color:#3a414a}td.pass{background:#143222}td.fail{background:#3c1a1a}td.open{background:#3a3012}figcaption{color:#9aa4af}.evidence-note{color:#f0b46a}a{color:#8ab4f8}}
+.check{border:1px solid #d8dee4;border-left-width:4px;border-radius:4px;padding:8px 12px;margin:.8em 0}.check p{margin:.2em 0}.check.ok{border-left-color:#2da44e}.check.bad{border-left-color:#bf8700;background:#fff8e6}
+.check .about{font-size:.85em;color:#57606a}.unbacked{border-left:4px solid #bf8700;background:#fff8e6;padding:6px 10px;margin:.4em 0}
+@media (prefers-color-scheme:dark){body{color:#e6e9ed;background:#15181c}th,pre,code{background:#22272e}th,td,img,h2,.check{border-color:#3a414a}td.pass{background:#143222}td.fail{background:#3c1a1a}td.open,.check.bad,.unbacked{background:#3a3012}figcaption,.check .about{color:#9aa4af}.evidence-note{color:#f0b46a}a{color:#8ab4f8}}
 `.trim();
 
-export function renderPage(markdown, dir, results = '') {
-  const {html, counts} = renderBody(markdown, dir, sensitiveSteps(results));
+export const CHECK_ABOUT = 'Made by the script that built this page, not by the agent that ran the steps. It looks for what each step\'s entry quotes in the evidence file the entry names, and checks that the file is that step\'s own. It does not judge what a quote means.';
+
+// The evidence check as the page shows it, under the title.
+export function renderCheck(check) {
+  const list = check.lines.length ? `<ul>${check.lines.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` : '';
+  return `<div class="check ${check.counts.unbacked ? 'bad' : 'ok'}"><p><strong>Evidence check:</strong> ${escapeHtml(check.summary)}</p>${list}<p class="about">${escapeHtml(CHECK_ABOUT)}</p></div>`;
+}
+
+export function renderPage(markdown, dir, results = '', check = null) {
+  const body = renderBody(markdown, dir, sensitiveSteps(results), undefined, check);
+  const {counts} = body;
   const title = /^#\s+(.*)$/m.exec(markdown)?.[1] ?? 'Walkthrough Report';
+  const banner = check ? renderCheck(check) : '';
+  const html = !banner ? body.html : body.html.includes('</h1>') ? body.html.replace('</h1>', () => `</h1>\n${banner}`) : `${banner}\n${body.html}`;
   const page = `<!doctype html>
 <html lang="en">
 <head>
@@ -234,10 +256,18 @@ function main(argv) {
   } catch {
     // A run that never started a step has no results file, and nothing to withhold.
   }
-  const {page, counts} = renderPage(markdown, dir, results);
+  const check = checkEvidence(dir);
+  const {page, counts} = renderPage(markdown, dir, results, check);
   const target = path.join(dir, 'walkthrough-report.html');
   fs.writeFileSync(target, page);
+  try {
+    fs.writeFileSync(path.join(dir, CHECK_FILE), checkFile(check));
+  } catch (err) {
+    console.error(`cannot write ${CHECK_FILE}: ${err.message}`);
+  }
   console.log(`${target}: ${counts.images} screenshots and ${counts.texts} text files embedded, ${counts.withheld} withheld, ${counts.missing} not embedded`);
+  console.log(`evidence check: ${check.summary}`);
+  for (const line of check.lines) console.log(`- ${line}`);
   return 0;
 }
 
