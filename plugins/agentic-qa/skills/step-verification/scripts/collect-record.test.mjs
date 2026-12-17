@@ -162,10 +162,11 @@ test('a run with nothing in the log says so', () => {
 });
 
 test('the output directory is the one the plugin gives the server', () => {
-  const home = path.join(path.sep, 'home', 'u');
+  // A home is a full path. On Windows that means one with a drive, which resolve gives it.
+  const home = path.resolve(path.sep, 'home', 'u');
   assert.deepEqual(outputDirs({}, home), [path.join(home, '.cache', 'agentic-qa', 'playwright-output')]);
   assert.deepEqual(outputDirs({CLAUDE_PLUGIN_DATA: path.join(home, '.claude', 'plugins', 'data', 'agentic-qa')}, home), [path.join(home, '.cache', 'agentic-qa', 'playwright-output')]);
-  assert.equal(outputDirs({CLAUDE_PLUGIN_DATA: path.join(path.sep, 'cfg', 'claude', 'plugins', 'data', 'agentic-qa')}, home)[1], path.join(path.sep, 'cfg', '.cache', 'agentic-qa', 'playwright-output'));
+  assert.equal(outputDirs({CLAUDE_PLUGIN_DATA: path.resolve(path.sep, 'cfg', 'claude', 'plugins', 'data', 'agentic-qa')}, home)[1], path.resolve(path.sep, 'cfg', '.cache', 'agentic-qa', 'playwright-output'));
   const mcp = JSON.parse(fs.readFileSync(fileURLToPath(new URL('../../../.mcp.json', import.meta.url)), 'utf8')).mcpServers.playwright.args;
   assert.ok(mcp.includes('--save-session'), 'without it the server keeps no log, and nothing can be confirmed');
   assert.equal(mcp[mcp.indexOf('--output-dir') + 1], '${CLAUDE_PLUGIN_DATA}/../../../../.cache/agentic-qa/playwright-output');
