@@ -32,7 +32,7 @@ Every phase hands off through files in a working directory **new to this run**: 
 | `verification.md` | `step-verifier` | For each step, whether what the executor recorded is confirmed, and why not |
 | `walkthrough-report.md` | `qa-reporter` | The live, incrementally-built report |
 | `walkthrough-report.html` | `qa-reporter` | The rendered, self-contained deliverable — generated once, at finalization |
-| `evidence-check.md` | the verifier's script, then the render script | Whether what each step's entry quotes is in its evidence, and what the verifier found. Its first two lines are the result |
+| `evidence-check.md` | the verifier's script, before the verifier reads the run and again when it has written its findings, then the render script | Whether what each step's entry quotes is in its evidence, and what the verifier found. Its first two lines are the result |
 | `signals/report-done.txt` | `qa-reporter` | The path to the finished report, written last — the signal Phase 5 waits on |
 
 Pass **absolute paths** to every spawned agent — they cannot see your conversation. Tell the user where the directory is **when you create it**, not only when the run finishes: if the session dies, that path is what a rerun needs in order to know what was already sent. If they say an earlier run of this ticket was interrupted, ask for its directory (see `agentic-qa:agentic-qa`'s Intake). Tell them where the report landed if a report destination was configured.

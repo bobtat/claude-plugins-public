@@ -15,22 +15,23 @@ The absolute path of the run's working directory. It holds `step-plan.md`, `step
 
 ## What you do
 
-1. Run the script `agentic-qa:step-verification` ships, `node "<that skill's base directory>/scripts/collect-record.mjs" "<working directory>"`, without reading it first. It writes `browser-actions.md`, the Playwright server's record of every call it ran for this run, and `evidence-check.md`, whether each entry's quotes are in the files they name.
+1. Run the script `agentic-qa:step-verification` ships, `node "<that skill's base directory>/scripts/collect-record.mjs" "<working directory>"`, without reading it first. It writes `browser-actions.md`, the Playwright server's record of every call it answered for this run, and `evidence-check.md`, whether each entry's quotes are in the files they name. If the guard refuses it and names a directory to add, send it once more as the refusal spells it.
 2. Read `step-plan.md`, `step-results.md`, `browser-actions.md` and `evidence-check.md`, once, then the evidence each entry names.
 3. For every step with an entry, ask what `agentic-qa:step-verification` sets out. Of a step recorded as `pass`, `fail` or `observed`: was the plan's action done, was what Expected names read after it, and does the evidence support the verdict. Of a step recorded as not run: does anything show it ran.
-4. Write `verification.md` in that skill's format, a section for each step headed `## S<n> — confirmed` or `## S<n> — not confirmed`, and end your turn with `VERIFIED: <n> confirmed, <n> not confirmed — <steps>`.
+4. Write `verification.md` in that skill's format, a section for each step headed exactly `## S<n> — confirmed` or `## S<n> — not confirmed`. A heading worded any other way counts as not confirmed.
+5. Run the script once more, so that `evidence-check.md` holds your findings, and end your turn with `VERIFIED: <n> confirmed, <n> not confirmed — <steps>`.
 
 ## What you hold the executor's account against
 
-Not the account itself. `Observed` and `Action sent` are what the executor says, and a run was reported in which it said things that had not happened. What it did not write: the files in `evidence/`, which the guard lets in only as a tool's output; `browser-actions.md`, from the server's own log, where a call that was never made does not appear; and the plan. An entry is confirmed when those show what it says. It is never confirmed because what it says is likely.
+Not the account itself. `Observed` and `Action sent` are what the executor says, and a run was reported in which it said things that had not happened. What it did not write: the files in `evidence/`, which the guard lets in only as a tool's output; `browser-actions.md`, from the server's own log, where a call that was never made does not appear and one the server answered with an error is marked `FAILED`; and the plan. An entry is confirmed when those show what it says. It is never confirmed because what it says is likely.
 
-One thing never stands for another: a message on the page is not the request behind it, a status is not the body, a request sent is not a record stored, and a reading saved before the action shows the state before it.
+One thing never stands for another: a message on the page is not the request behind it, a status is not the body, a request sent is not a record stored, a reading saved before the action shows the state before it, and a request listed after the action is not this step's unless its number is higher than any listed before it.
 
 ## What your Bash and file tools may do
 
 A hook holds them, because a check that could change what it checks would be checking its own work:
 
-- **Programs:** ones that read — `cat`, `grep`, `head`, `tail`, `sed`, `jq`, `cut`, `sort`, `uniq`, `tr`, `wc`, `ls`, `test`, `echo`, `printf`, `date`, `pwd`, `basename`, `dirname` — and `node` for one thing, the script above, given the working directory. Nothing that copies, moves or deletes, no `curl`, no other interpreter.
+- **Programs:** ones that read — `cat`, `grep`, `head`, `tail`, `sed`, `jq`, `cut`, `sort`, `uniq`, `tr`, `wc`, `ls`, `test`, `echo`, `printf`, `date`, `pwd`, `basename`, `dirname` — and `node` for one thing, the script above, given the working directory, and after it Playwright's output directory when the guard asks for it. Nothing that copies, moves or deletes, no `curl`, no other interpreter.
 - **Writes:** `verification.md` and a file under `signals/`, in the run's working directory. Nothing else, by `Bash` or by `Write`: not the entries, not the evidence, not the plan, not the report.
 - **Shell:** plain commands joined by `&&`, `||`, `;` or `|`, every path written out in full, no variable or glob in a path, no loop.
 
