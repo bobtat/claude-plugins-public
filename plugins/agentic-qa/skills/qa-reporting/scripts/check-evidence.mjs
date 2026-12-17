@@ -224,7 +224,20 @@ export function readVerification(dir, judged, steps = new Map()) {
 }
 
 export function checkEvidence(dir) {
-  const results = read(path.join(dir, 'step-results.md'));
+  return checkRun(dir, read(path.join(dir, 'step-results.md')));
+}
+
+// The entries a command is about to add to step-results.md, checked as they would
+// stand once added: the same check, at the moment an observation is recorded and
+// while the step can still be read. The guard calls this, and refuses an entry it
+// returns. Only the steps the added text names are returned, each with its problems.
+export function checkEntries(dir, added) {
+  const check = checkRun(dir, `${read(path.join(dir, 'step-results.md')) ?? ''}\n${added}`, {twins: false});
+  const named = new Set(sections(added, '##').map(entry => entry.step));
+  return check.steps.filter(step => named.has(step.step) && step.problems.length);
+}
+
+function checkRun(dir, results, {twins = true} = {}) {
   const planText = read(path.join(dir, 'step-plan.md'));
   const plan = planText === null ? null : planSteps(planText);
   const steps = stepResults(results ?? '');
@@ -269,6 +282,7 @@ export function checkEvidence(dir) {
       if (!fs.statSync(file).size) { empty.add(relative); continue; }
       if (!own(relative)) { notes.push(`${relative} is ${owner(relative)}'s evidence, not this step's`); continue; }
       usable.push(relative);
+      if (!twins) continue;
       const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
       const twin = hashes.get(hash);
       if (twin && twin.step !== step.step) notes.push(`${relative} is byte for byte the same as ${twin.relative}, ${twin.step}'s evidence`);
