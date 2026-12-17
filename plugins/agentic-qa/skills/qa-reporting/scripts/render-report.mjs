@@ -18,7 +18,7 @@
 // check-evidence.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath} from 'node:url';
 import {CHECK_FILE, checkEvidence, checkFile, evidenceFile} from './check-evidence.mjs';
 
 const IMAGE_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp'};
@@ -29,6 +29,11 @@ export const IMAGE_LIMIT = 8_000_000;
 export const WITHHELD = 'evidence withheld — contains a credential, see the working directory';
 export const UNBACKED = '⚠ not backed by evidence';
 export const UNCONFIRMED = '⚠ not confirmed';
+export const UNREAD = '⚠ no entry behind it';
+// The field is `Evidence` and nothing longer: `Evidence check: …` is this script's own
+// line about a step, and the files it names are not that step's to show.
+const EVIDENCE_LINE = /^\s*[-*]\s*\*{0,2}Evidence(?:\*{0,2}:|:\*{0,2})\s*(.*)$/i;
+const EVIDENCE_PATH = /evidence\/[A-Za-z0-9._/-]*[A-Za-z0-9_-]/g;
 const CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'";
 
 export const escapeHtml = text => String(text).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -59,6 +64,21 @@ export function sensitiveSteps(results) {
   return steps;
 }
 
+// The evidence files of the steps marked sensitive. A file is withheld wherever the
+// report names it, since another step's section can name it too.
+export function sensitiveFiles(results) {
+  const sensitive = sensitiveSteps(results);
+  const files = new Set();
+  let step = null;
+  for (const line of String(results).split('\n')) {
+    const head = /^##\s+(S\d+)\b/.exec(line);
+    if (head) step = head[1];
+    else if (/^#{1,6}\s/.test(line)) step = null;
+    else if (step && sensitive.has(step)) for (const file of line.match(EVIDENCE_PATH) ?? []) files.add(file);
+  }
+  return files;
+}
+
 function renderEvidence(dir, relative, counts) {
   const name = escapeHtml(relative);
   const file = evidenceFile(dir, relative);
@@ -87,8 +107,6 @@ function renderEvidence(dir, relative, counts) {
   return `<figure><figcaption>${name}</figcaption><pre>${escapeHtml(text.slice(0, TEXT_LIMIT) + cut)}</pre></figure>`;
 }
 
-const EVIDENCE_LINE = /^\s*[-*]\s*\*{0,2}Evidence:?\*{0,2}:?\s*(.*)$/i;
-const EVIDENCE_PATH = /evidence\/[A-Za-z0-9._/-]*[A-Za-z0-9_-]/g;
 
 function cells(row) {
   const body = row.trim().replace(/^\|/, '').replace(/\|$/, '');
@@ -109,9 +127,12 @@ const verdictClass = text => {
 // evidence check, a step it found unbacked or the verifier did not confirm is marked in
 // any table that gives the step a verdict and under the step's own heading, whether or
 // not the report says so itself.
-export function renderBody(markdown, dir, sensitive = new Set(), counts = {images: 0, texts: 0, withheld: 0, missing: 0}, check = null) {
+export function renderBody(markdown, dir, sensitive = new Set(), counts = {images: 0, texts: 0, withheld: 0, missing: 0}, check = null, withheld = new Set()) {
   const unbacked = check?.unbacked ?? new Map();
-  const unconfirmed = check?.verification?.unconfirmed ?? new Map();
+  // A step recorded as run that the verifier did not confirm, and one recorded as not
+  // run that it questioned: skipped for a failure that did not happen, say.
+  const unconfirmed = new Map([...(check?.verification?.unconfirmed ?? []), ...(check?.verification?.questioned ?? [])]);
+  const unread = check?.unread ?? new Map();
   const lines = String(markdown).replace(/\r\n?/g, '\n').split('\n');
   const out = [];
   let step = null;
@@ -144,6 +165,8 @@ export function renderBody(markdown, dir, sensitive = new Set(), counts = {image
       if (found) out.push(`<p class="unbacked">${escapeHtml(`Evidence check: recorded as ${found.verdict}, ${UNBACKED.slice(2)} — ${found.problems.join('; ')}`)}</p>`);
       const doubted = stepHead && unconfirmed.get(stepHead[1]);
       if (doubted) out.push(`<p class="unbacked">${escapeHtml(`Verification: recorded as ${doubted.verdict}, ${UNCONFIRMED.slice(2)} — ${doubted.why}`)}</p>`);
+      const missing = stepHead && unread.get(stepHead[1]);
+      if (missing) out.push(`<p class="unbacked">${escapeHtml(`Evidence check: ${missing.problems.join('; ')}, so nothing recorded stands behind what is said of it here`)}</p>`);
       continue;
     }
     if (/^\s*\|/.test(line)) {
@@ -158,7 +181,10 @@ export function renderBody(markdown, dir, sensitive = new Set(), counts = {image
       const cell = (row, text, n) => {
         if (!/verdict/i.test(head?.[n] ?? '')) return `<td>${inline(text)}</td>`;
         const name = (row[stepColumn] ?? '').toUpperCase();
-        const flag = unbacked.has(name) && !/not backed/i.test(text) ? UNBACKED : unconfirmed.has(name) && !/not (backed|confirmed)/i.test(text) ? UNCONFIRMED : '';
+        // A step with no readable entry is flagged where the report gives it a result all the same.
+        const claims = /^(pass|fail)$/.test(verdictClass(text)) || /^\W*observed\b/i.test(text);
+        const flag = unbacked.has(name) && !/not backed/i.test(text) ? UNBACKED : unconfirmed.has(name) && !/not (backed|confirmed)/i.test(text) ? UNCONFIRMED
+          : unread.has(name) && claims ? UNREAD : '';
         const kind = flag ? 'open' : verdictClass(text);
         return `<td${kind ? ` class="${kind}"` : ''}>${inline(text)}${flag ? ` — ${escapeHtml(flag)}` : ''}</td>`;
       };
@@ -183,7 +209,9 @@ export function renderBody(markdown, dir, sensitive = new Set(), counts = {image
         counts.withheld += files.length;
         shown = `<p class="evidence-note">${escapeHtml(WITHHELD)}</p>`;
       } else {
-        shown = files.map(file => renderEvidence(dir, file, counts)).join('');
+        const held = files.filter(file => withheld.has(file));
+        counts.withheld += held.length;
+        shown = files.filter(file => !withheld.has(file)).map(file => renderEvidence(dir, file, counts)).join('') + (held.length ? `<p class="evidence-note">${escapeHtml(WITHHELD)}</p>` : '');
       }
       out.push(`<li>${inline(item[2])}${shown}</li>`);
       continue;
@@ -218,12 +246,12 @@ export const CHECK_ABOUT = 'Neither line is by the agent that ran the steps. The
 // The evidence check and the verification as the page shows them, under the title.
 export function renderCheck(check) {
   const list = check.lines.length ? `<ul>${check.lines.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` : '';
-  const bad = check.counts.unbacked || check.counts.unconfirmed || !check.verification.present || check.verification.unread.length;
+  const bad = check.counts.unbacked || check.counts.unconfirmed || check.counts.questioned || check.counts.unread || !check.verification.present || check.verification.unread.length;
   return `<div class="check ${bad ? 'bad' : 'ok'}"><p><strong>Evidence check:</strong> ${escapeHtml(check.summary)}</p><p><strong>Verification:</strong> ${escapeHtml(check.verification.summary)}</p>${list}<p class="about">${escapeHtml(CHECK_ABOUT)}</p></div>`;
 }
 
 export function renderPage(markdown, dir, results = '', check = null) {
-  const body = renderBody(markdown, dir, sensitiveSteps(results), undefined, check);
+  const body = renderBody(markdown, dir, sensitiveSteps(results), undefined, check, sensitiveFiles(results));
   const {counts} = body;
   const title = /^#\s+(.*)$/m.exec(markdown)?.[1] ?? 'Walkthrough Report';
   const banner = check ? renderCheck(check) : '';
@@ -281,4 +309,13 @@ function main(argv) {
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = main(process.argv);
+// Both sides are resolved: run through a link or a junction, the path typed is not the
+// path this file has, and the script would do nothing and exit 0.
+const invoked = () => {
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+};
+if (process.argv[1] && invoked()) process.exitCode = main(process.argv);

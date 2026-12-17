@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {escapeHtml, inline, sensitiveSteps, renderBody, renderPage, TEXT_LIMIT, WITHHELD} from './render-report.mjs';
+import {escapeHtml, inline, sensitiveFiles, sensitiveSteps, renderBody, renderPage, TEXT_LIMIT, WITHHELD} from './render-report.mjs';
 
 const script = fileURLToPath(new URL('./render-report.mjs', import.meta.url));
 // A 1x1 PNG.
@@ -99,6 +99,32 @@ test('a step marked sensitive has its evidence withheld, whichever entry said so
   done();
 });
 
+test('PR 16 review: a sensitive step\'s file is withheld wherever the report names it', () => {
+  const {dir, done} = run({
+    'walkthrough-ABC-1/evidence/s1-ok.txt': 'visible',
+    'walkthrough-ABC-1/evidence/s2-keys.txt': 'TOPSECRET',
+    'walkthrough-ABC-1/evidence/s2-page.yml': 'ALSOSECRET',
+  });
+  const results = '## S1 — ok\n- **Verdict:** pass\n- **Evidence:** evidence/s1-ok.txt\n\n## S2 — keys\n- **Verdict:** pass\n- **Sensitive:** yes\n- **Evidence:** evidence/s2-keys.txt\n- **Seen:** evidence/s2-page.yml — `x`\n';
+  assert.deepEqual([...sensitiveFiles(results)].sort(), ['evidence/s2-keys.txt', 'evidence/s2-page.yml']);
+  // The script's own line about S1 names S2's file, and so does an Evidence line under
+  // S1 and one under no step. None of them shows it.
+  const markdown = [
+    '# R', '', '## S1 — ok', '- Evidence check: recorded as pass — evidence/s2-keys.txt is S2\'s evidence, not this step\'s', '- **Evidence check:** evidence/s1-ok.txt',
+    '- Evidence: evidence/s1-ok.txt, evidence/s2-keys.txt', '', '## S2 — keys', '- Evidence: evidence/s2-keys.txt', '', '## Findings', '- **Evidence**: evidence/s2-page.yml', '',
+  ].join('\n');
+  const {page, counts} = renderPage(markdown, dir, results);
+  assert.ok(!page.includes('TOPSECRET') && !page.includes('ALSOSECRET'));
+  assert.equal(counts.texts, 1, 'S1\'s own file, once: a line that is not the Evidence field embeds nothing');
+  assert.equal(counts.withheld, 3);
+  assert.equal(page.split(escapeHtml(WITHHELD)).length - 1, 3);
+  // Without the mark the same lines show the files, each form of the field.
+  const open = renderPage(markdown, dir, results.replace('- **Sensitive:** yes\n', ''));
+  assert.equal(open.counts.texts, 4);
+  assert.ok(open.page.includes('TOPSECRET'));
+  done();
+});
+
 test('tables, lists and the header block keep their shape', () => {
   const {dir, done} = run();
   const markdown = '# Report\n\n**Ticket:** T-1   **PR:** #7\n**Status:** ✅ Passed\n\n| Step | Behavior | Verdict |\n|---|---|---|\n| S1 | a \\| b | ✅ Pass |\n| S2 | c | ❌ Fail |\n| S3 | d | ⏳ blocked — Q1 |\n| S4 | e | 👁 observed — Q2 |\n\n1. one\n2. two\n\n- x\n- y\n\n---\n';
@@ -136,5 +162,16 @@ test('run as a command it writes the page and says what it embedded', () => {
   assert.ok(fs.readFileSync(path.join(dir, 'walkthrough-report.html'), 'utf8').startsWith('<!doctype html>'));
   assert.equal(spawnSync(process.execPath, [script, path.join(dir, 'nowhere')], {encoding: 'utf8'}).status, 1);
   assert.equal(spawnSync(process.execPath, [script], {encoding: 'utf8'}).status, 2);
+  // PR 16 review: reached through a link, the script still runs. It used to do nothing and exit 0.
+  if (process.platform !== 'win32') {
+    const link = path.join(dir, '..', 'linked');
+    fs.symlinkSync(path.dirname(script), link);
+    fs.rmSync(path.join(dir, 'walkthrough-report.html'));
+    const linked = spawnSync(process.execPath, [path.join(link, 'render-report.mjs'), dir], {encoding: 'utf8'});
+    assert.equal(linked.status, 0, linked.stderr);
+    assert.match(linked.stdout, /1 screenshots and 0 text files embedded/);
+    assert.ok(fs.existsSync(path.join(dir, 'walkthrough-report.html')));
+    assert.equal(spawnSync(process.execPath, [path.join(link, 'render-report.mjs')], {encoding: 'utf8'}).status, 2);
+  }
   done();
 });

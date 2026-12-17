@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {CHECK_FILE, checkEntries, checkEvidence, checkFile, parseSeen, planSteps, quoted, stepResults, verdictOf} from './check-evidence.mjs';
-import {renderPage, UNBACKED, UNCONFIRMED} from './render-report.mjs';
+import {CHECK_FILE, checkEntries, checkEvidence, checkFile, parseSeen, planSteps, quoted, readVerification, stepResults, unreadableEntries, verdictOf} from './check-evidence.mjs';
+import {renderCheck, renderPage, UNBACKED, UNCONFIRMED, UNREAD} from './render-report.mjs';
 
 const script = fileURLToPath(new URL('./render-report.mjs', import.meta.url));
 // A 1x1 PNG.
@@ -45,6 +45,28 @@ test('a quote is found whatever the spacing and quoting, and not when it is not 
   assert.ok(!quoted('', BODY));
   assert.ok(!quoted('…', BODY));
   assert.ok(!quoted('"', BODY), 'a quote of nothing but marks matches nothing');
+});
+
+test('PR 16 review: a quote is of whole words and numbers, not of the start of one', () => {
+  // Each of these was found: the quote is how the real value begins.
+  assert.ok(!quoted('"count": 1', '{"count": 12}'));
+  assert.ok(!quoted('"total": 50', '{"total": -50}'), 'a sign is part of the number');
+  assert.ok(!quoted('"role": "admin"', '{"role": "administrator"}'));
+  assert.ok(!quoted('"price": 1', '{"price": 1.5}'), 'and so are its decimals');
+  assert.ok(!quoted('Status: arch', PAGE));
+  assert.ok(!quoted('tatus: archived', PAGE), 'nor of the end of one');
+  assert.ok(!quoted('count 1', 'count: 12'), 'the words alone are held to the same');
+  assert.ok(!quoted('total 50', 'total: -50'));
+  // The values themselves are still found, however the file spaces and quotes them.
+  assert.ok(quoted('"count": 12', '{\n  "count": 12\n}'));
+  assert.ok(quoted('"count":12', '{ "count" : 12 }'));
+  assert.ok(quoted('"total": -50', '{"total": -50}'));
+  assert.ok(quoted('"price": 1.5', '{"price": 1.5, "n": 2}'));
+  assert.ok(quoted('"count": 1', '{"count": 1, "n": 2}'), 'a comma ends a number');
+  assert.ok(quoted('"count": 1', '{"count": 1}'));
+  assert.ok(quoted('Showing 1 result for ORD-8842', 'text: Showing 1 result for ORD-8842.'), 'a full stop ends a sentence');
+  assert.ok(quoted('2026-12-17', 'created: 2026-12-17T10:15:00Z'.replace('T', ' ')), 'a hyphen between numbers is not a sign');
+  assert.ok(quoted('\\"state\\": \\"archived\\"', BODY), 'escaped quoting marks are quoting marks');
 });
 
 test('a Seen line gives a file and a quote, however it is punctuated', () => {
@@ -161,8 +183,9 @@ test('a step that was not run needs no evidence, and a plan step with no entry i
   });
   const check = checkEvidence(dir);
   assert.equal(check.counts.judged, 0);
-  assert.equal(check.summary, 'no step is recorded as run, so there was nothing to check');
-  assert.deepEqual(check.lines, ['no entry in step-results.md for S5']);
+  assert.equal(check.summary, 'no step is recorded as run, so there was nothing to check; 1 step has no entry this check can read — S5');
+  assert.deepEqual(check.lines, ['S5: step-results.md has no entry for it under a heading `## S<n>`']);
+  assert.deepEqual([...check.unread.keys()], ['S5']);
   done();
   const none = run({});
   assert.equal(checkEvidence(none.dir).summary, 'there is no step-results.md, so nothing was checked');
@@ -257,6 +280,8 @@ test('the verifier\'s findings are counted from its headings, and only ever with
   assert.equal(check.counts.unbacked, 0, 'the script found the quote: what it means was the verifier\'s to say');
   assert.ok(check.lines.some(line => line.startsWith('S1 (recorded as pass), not confirmed by the verifier: Expected names the body of')));
   assert.ok(check.lines.includes('S4 (recorded as skipped), not confirmed by the verifier: S2 passed, so nothing it depends on failed'));
+  assert.deepEqual([...check.verification.questioned.keys()], ['S4']);
+  assert.equal(check.counts.questioned, 1);
   assert.deepEqual(checkFile(check).split('\n').slice(0, 2), [`**Evidence check:** ${check.summary}`, `**Verification:** ${check.verification.summary}`]);
 
   // The page marks the step, whatever the report says of it.
@@ -287,8 +312,14 @@ test('a verifier that confirms everything, some of it, or nothing it was asked a
   assert.deepEqual(summary(finding('S1', 'confirmed')), ['✅ the verifier confirmed 1 of 2 steps recorded as run; it gave no finding for 1 — S2', 0, ['S2']]);
   assert.deepEqual(summary('# Verification\n\nAll good.\n'), ['⚠️ verification.md gives no finding for any step recorded as run', 0, ['S1', 'S2']]);
   assert.deepEqual(summary(finding('S1', 'looks fine') + finding('S2', 'pass')), ['⚠️ verification.md gives no finding for any step recorded as run', 0, ['S1', 'S2']]);
+  // PR 16 review: a heading that is neither of the two is no finding. Each of these
+  // read as confirmed, because the word is in it.
+  for (const heading of ['could not be confirmed', 'not-confirmed', 'not yet confirmed', 'unconfirmed', 'confirmed?', 'confirmed, mostly', 'cannot be confirmed from the record']) {
+    assert.deepEqual(summary(finding('S1', heading) + finding('S2', heading)), ['⚠️ verification.md gives no finding for any step recorded as run', 0, ['S1', 'S2']], heading);
+  }
+  assert.deepEqual(summary('## S1 - confirmed\n## S2: Not confirmed  \n- **Why:** x\n'), ['⚠️ the verifier did not confirm 1 of 2 steps recorded as run — S2', 1, []]);
   // A reason is asked for, and its absence is said. Text from the run stays text.
-  const {dir, done} = run({...files, 'verification.md': finding('S1', 'not confirmed') + finding('S2', 'unconfirmed', {Why: '<script>alert(1)</script>'})});
+  const {dir, done} = run({...files, 'verification.md': finding('S1', 'not confirmed') + finding('S2', 'not confirmed', {Why: '<script>alert(1)</script>'})});
   const check = checkEvidence(dir);
   assert.equal(check.verification.summary, '⚠️ the verifier did not confirm 2 of 2 steps recorded as run — S1, S2');
   assert.equal(check.verification.unconfirmed.get('S1').why, 'the verifier gave no reason');
@@ -329,6 +360,73 @@ test('an entry is checked as it would stand once added, and only the steps it na
   fs.rmSync(path.join(dir, 'step-results.md'));
   assert.deepEqual(problems(good), []);
   assert.equal(problems(guess).length, 1);
+  done();
+});
+
+test('PR 16 review: the box is not green when the verifier questions a step recorded as not run', () => {
+  const {dir, done} = run({
+    'step-plan.md': plan(['S1', 'api', 'ready'], ['S2', 'api', 'ready']),
+    'step-results.md': [
+      entry('S1', {Verdict: 'pass', Evidence: 'evidence/s1-response.json', Seen: 'evidence/s1-response.json — `"ok": true`'}),
+      entry('S2', {Verdict: 'skipped', Reason: 'depends on S1, which failed', Evidence: 'none — not executed'}),
+    ].join('\n'),
+    'evidence/s1-response.json': '{"ok": true}',
+    'verification.md': finding('S1', 'confirmed') + finding('S2', 'not confirmed', {Why: 'S1 passed, so nothing it depends on failed'}),
+  });
+  const check = checkEvidence(dir);
+  assert.equal(check.counts.unbacked + check.counts.unconfirmed, 0);
+  assert.match(renderCheck(check), /^<div class="check bad">/);
+  const markdown = '# R\n\n| Step | Verdict |\n|---|---|\n| S1 | ✅ Pass |\n| S2 | ⏭ skipped — depends on S1 |\n\n## S2 — two\n- Verdict: skipped\n';
+  const {page} = renderPage(markdown, dir, '', check);
+  assert.match(page, new RegExp(`<td class="open">⏭ skipped — depends on S1 — ${UNCONFIRMED}</td>`));
+  assert.match(page, /<h2 id="s2">S2 — two<\/h2>\n<p class="unbacked">Verification: recorded as skipped, not confirmed — S1 passed, so nothing it depends on failed/);
+  assert.match(page, /<td class="pass">✅ Pass<\/td>/);
+  done();
+});
+
+test('PR 16 review: an entry no check can read is refused when it is added, and counted when it is there', () => {
+  const body = fields => Object.entries(fields).map(([name, value]) => `- **${name}:** ${value}`).join('\n');
+  const unbacked = {Verdict: 'pass', Observed: 'fine'};
+  // Each of these was added unchecked: nothing read it as S2's entry.
+  for (const heading of ['### S2 — x', '## Step S2', '## **S2** — x', '##S2', '#### S2', '## 2 — x', '## s2: x'.replace('s2', 'Step 2')]) {
+    const problems = unreadableEntries(`${heading}\n${body(unbacked)}\n`);
+    assert.match(problems.join('\n'), /is not an entry's: an entry is headed `## S<n> — <title>`/, heading);
+    assert.equal(checkEntries('/nowhere', `${heading}\n${body(unbacked)}\n`)[0].unreadable, true, heading);
+  }
+  assert.match(unreadableEntries(`## S2 — x\n${body({Verdict: '✅'})}\n`).join('\n'), /S2 has a `Verdict` that is none of pass, fail, observed, not verified, blocked, skipped, pending: `✅`/);
+  assert.match(unreadableEntries(`## S2 — x\n${body({Observed: 'fine'})}\n`).join('\n'), /S2 has no `Verdict` line/);
+  assert.match(unreadableEntries(`${body(unbacked)}\n`).join('\n'), /is under no `## S<n>` heading, so it is no step's/);
+  assert.match(unreadableEntries(`# S2 — x\n${body(unbacked)}\n`).join('\n'), /is under no `## S<n>` heading/, 'a title is a title, and holds no entry');
+  // What the skill's format gives is read.
+  assert.deepEqual(unreadableEntries(`# Step Results: t\n\n${entry('S1', {Verdict: '✅ pass', Evidence: 'none'})}\n${entry('S2', {Verdict: 'not verified — not observed'})}`), []);
+  assert.deepEqual(unreadableEntries('## S3 — x\n- **Verdict:** skipped\n  a second line of the reason\n\n## S4 — y\n* Verdict: Blocked\n'), []);
+  assert.match(unreadableEntries('## s4 — y\n- **Verdict:** blocked\n').join('\n'), /is not an entry's/, 'the step is written S4, as every reader of the file expects');
+  assert.deepEqual(unreadableEntries(''), []);
+
+  // Entries of that kind already in the file: the steps have no result, and the page
+  // says so of any row the report gives a result.
+  const {dir, done} = run({
+    'step-plan.md': plan(['S1', 'api', 'ready'], ['S2', 'api', 'ready'], ['S3', 'api', 'ready'], ['S4', 'api', 'ready']),
+    'step-results.md': [
+      entry('S1', {Verdict: 'pass', Evidence: 'evidence/s1-response.json', Seen: 'evidence/s1-response.json — `"ok": true`'}),
+      `### S2 — x\n${body(unbacked)}\n`,
+      entry('S3', {Verdict: '✅', Observed: 'fine'}),
+    ].join('\n'),
+    'evidence/s1-response.json': '{"ok": true}',
+  });
+  const check = checkEvidence(dir);
+  assert.equal(check.summary, '⚠️ the 1 step recorded as run quotes its own evidence; 3 steps have no entry this check can read — S2, S3, S4');
+  assert.deepEqual([...check.unread.keys()], ['S2', 'S3', 'S4']);
+  assert.equal(check.counts.unread, 3);
+  assert.ok(check.lines.includes('S3: its entry in step-results.md has no `Verdict` that is one of pass, fail, observed, not verified, blocked, skipped, pending'));
+  const markdown = '# R\n\n| Step | Verdict |\n|---|---|\n| S1 | ✅ Pass |\n| S2 | ✅ Pass |\n| S3 | ❌ Fail |\n| S4 | ❔ not verified — not run |\n\n## S2 — two\n- Verdict: ✅ Pass\n';
+  const {page} = renderPage(markdown, dir, '', check);
+  assert.match(page, /<div class="check bad">/);
+  assert.match(page, new RegExp(`<td class="open">✅ Pass — ${UNREAD}</td>`));
+  assert.match(page, new RegExp(`<td class="open">❌ Fail — ${UNREAD}</td>`));
+  assert.match(page, /<td class="open">❔ not verified — not run<\/td>/, 'a row that claims no result is left as it is');
+  assert.match(page, /<td class="pass">✅ Pass<\/td>/);
+  assert.match(page, /<h2 id="s2">S2 — two<\/h2>\n<p class="unbacked">Evidence check: step-results.md has no entry for it under a heading `## S&lt;n&gt;`, so nothing recorded stands behind what is said of it here/);
   done();
 });
 
