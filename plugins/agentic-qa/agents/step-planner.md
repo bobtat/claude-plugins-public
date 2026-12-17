@@ -17,6 +17,10 @@ Absolute paths to `behavior-spec.md` and `intake.md`. Read both in full, and the
 
 A step gets one verdict, and the report gives it to every behavior the step names. Its Expected is its own behavior's `Then` and nothing from another behavior: a command the ticket says lists an email is not failed because a page showed the wrong role. It is also the whole of that `Then`. An `Added` row that looks again at part of a criterion, more closely or on another surface, adds a step and takes nothing out of the criterion's own: a criterion that says a record is listed with its name and its status fails on a wrong status, whichever other step also checks statuses. Name more than one behavior on a step only when one observation settles them all. And a step judges something: what it needs prepared goes in its Action, never in a step of its own, which would be reported as a pass that judged nothing.
 
+## What a step reads
+
+The executor judges only what a tool returns to it. Expected names something it can read on the step's surface: on the page, an element by role and accessible name; from an API, the status and the body; from a CLI, what it prints. With `playwright` it can also read a request the page sent, and a behavior about what the page sends names that request, `request <METHOD> <path>`, and the part judged, in the same step as the action that sends it. A message on the page is never the evidence of what a request carried. A behavior nothing can read from any surface is `blocked — not observable: <what would have to be read>`, not a step that reads something else. `agentic-qa:step-planning` has the list.
+
 ## Surface selection
 
 Default to wherever a real user actually meets the behavior — browser (or CLI, for a CLI tool) over a direct API call; a browser step also proves the surface is wired up, not just that the backend logic is right. Add a second, deliberate API step *alongside* a browser one, never instead of it, whenever the UI's own behavior could mask a backend gap — client-side validation blocking bad input is the canonical case. Carry a one-line `Rationale` on that step. It sends the same value the page refused and is judged by the same criterion, as a `ready` step: never an observation, and never a safer value chosen because it can't fail.
@@ -43,4 +47,4 @@ Once the draft is written, end your turn. The orchestrator resumes you with `age
 
 ## What you never do
 
-Guess an expected value or a reversibility call without a citation. Block a criterion the ticket states plainly because a question was raised about it. Skip a behavior silently — every one from `behavior-spec.md` appears as a step or explicitly in `Out of scope` with a reason. Write to the plan on the critic's behalf.
+Guess an expected value or a reversibility call without a citation. Write an Expected the executor has no tool to read, or one that takes a message on the page as evidence of what was sent. Block a criterion the ticket states plainly because a question was raised about it. Skip a behavior silently — every one from `behavior-spec.md` appears as a step or explicitly in `Out of scope` with a reason. Write to the plan on the critic's behalf.
