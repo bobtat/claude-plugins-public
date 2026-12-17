@@ -205,6 +205,48 @@ test('PR 16 review: a secret is masked however the call names its field and howe
   assert.match(text, /qa@example\.com/);
 });
 
+test('PR 16 second review: a file under a path with a space or a bracket is still the step\'s, and a form\'s password is masked by its line of code', () => {
+  // As the pinned server answered with its output directory under `Jo Smith\out` and
+  // the project elsewhere: the link is the path, space and all. Reading a link to the
+  // first white space or bracket lost the file, and an honest step had nothing saved.
+  const spaced = `C:\\Users\\Jo Smith\\out\\${RUN}`;
+  const log = [
+    call('browser_click', {element: 'button "Archive order"', target: 'e8'}, {code: "await page.getByRole('button', { name: 'Archive order' }).click();", page: PAGE}),
+    call('browser_network_requests', {filename: `${spaced}-s1-requests.txt`}, {result: `- [Network](..\\..\\Jo Smith\\out\\${RUN}-s1-requests.txt)`}),
+    call('browser_take_screenshot', {filename: `${spaced}-s1-archive.png`}, {result: `- [Screenshot of viewport](..\\..\\Jo Smith\\out\\${RUN}-s1-archive.png)`}),
+    call('browser_network_request', {index: 2, part: 'request-body', filename: `/home/u/Jo (x)/out/${RUN}-s2-request-body.json`}, {result: `- [Request body](../../Jo (x)/out/${RUN}-s2-request-body.json)`}),
+    call('browser_take_screenshot', {filename: `/home/u/a) b/out/${RUN}-s2-shot.png`}, {result: `- [Screenshot of viewport](../../a) b/out/${RUN}-s2-shot.png)`}),
+    // Still not saved: the link is to another step's file, whatever the path holds.
+    call('browser_take_screenshot', {filename: `${spaced}-s3-shot.png`}, {result: `- [Screenshot of viewport](..\\..\\Jo Smith\\out\\${RUN}-s2-shot.png)`}),
+  ].join('');
+  const calls = runCalls(parseSession(log), RUN);
+  assert.deepEqual(calls.map(one => one.step ?? null), [null, 'S1', 'S1', 'S2', 'S2', null]);
+  const text = recordText(RUN, calls);
+  assert.match(text, /## Files saved for each step\n\n- S1: requests\.txt \(call 2\), archive\.png \(call 3\)\n- S2: request-body\.json \(call 4\), shot\.png \(call 5\)\n$/);
+  assert.match(text, /^6\. browser_take_screenshot [^\n]*\n   saved nothing: [^\n]* no shot\.png for S3$/m);
+  // Written back and read again, the record is the same.
+  const plain = writeSession(parseSession(log));
+  assert.equal(recordText(RUN, runCalls(parseSession(plain), RUN)), text);
+
+  // A form field called "Field 1" and given by reference: only the code says it is the password box.
+  const form = [
+    call('browser_fill_form', {fields: [{name: 'Field 1', type: 'textbox', target: 'e4', value: 'hunter2'}, {name: 'Email', type: 'textbox', target: 'e5', value: 'qa@example.com'}]},
+      {code: "await page.getByRole('textbox', { name: 'Password' }).fill('hunter2');\nawait page.getByRole('textbox', { name: 'Email' }).fill('qa@example.com');", page: PAGE}),
+    // The value does not appear on the line that names the secret, so no field can be told apart: all are masked.
+    call('browser_fill_form', {fields: [{name: 'Field 1', type: 'textbox', target: 'e4', value: 'swordfish'}, {name: 'Field 2', type: 'checkbox', target: 'e6', value: 'true'}]},
+      {code: "await page.getByRole('textbox', { name: 'Password' }).fill(secret);", page: PAGE}),
+    call('browser_snapshot', {filename: saved(RUN, 's1-page.yml')}, {page: PAGE, snapshot: SNAPSHOT}),
+  ].join('');
+  const cleaned = writeSession(parseSession(form));
+  const record = recordText(RUN, runCalls(parseSession(form), RUN));
+  for (const leak of ['hunter2', 'swordfish']) {
+    assert.ok(!cleaned.includes(leak), `the log still holds ${leak}`);
+    assert.ok(!record.includes(leak), `the record holds ${leak}`);
+  }
+  assert.match(record, /"name":"Email"[^\n]*"value":"qa@example\.com"/, 'a field the code does not name as a secret keeps its value');
+  assert.match(record, /getByRole\('textbox', \{ name: 'Password' \}\)\.fill\('<masked>'\)/);
+});
+
 test('other sessions\' logs are left alone unless long untouched', () => {
   const other = 'walkthrough-XYZ-9-20261217T090000Z';
   const {dir, out, log, done} = layout({'session-100': stepOne(other), 'session-200': stepOne(other), 'session-300': stepOne()});

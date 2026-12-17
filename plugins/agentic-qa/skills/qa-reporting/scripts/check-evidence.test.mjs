@@ -69,6 +69,33 @@ test('PR 16 review: a quote is of whole words and numbers, not of the start of o
   assert.ok(quoted('\\"state\\": \\"archived\\"', BODY), 'escaped quoting marks are quoting marks');
 });
 
+test('PR 16 second review: a quote after an escaped line break is found, and a number with separators is one number', () => {
+  // The token rule joined the n of \n to the next word, and a correct quote was refused.
+  assert.ok(quoted('Error: not found', '{"m": "x\\nError: not found"}'));
+  assert.ok(quoted('"m": "x\\nError: not found"', '{"m": "x\\nError: not found"}'), 'and copied with its escape');
+  assert.ok(quoted('second line', '{"m": "first\\r\\n\\tsecond line"}'));
+  assert.ok(quoted('C:\\\\new\\\\temp', '{"path": "C:\\\\new\\\\temp"}'), 'a Windows path, escaped as JSON escapes it');
+  assert.ok(quoted('new', '{"path": "C:\\\\new\\\\temp"}'), 'whose n is a letter of its word');
+  assert.ok(quoted('C:\\new\\temp', 'path: C:\\new\\temp'), 'and as a command prints it');
+  assert.ok(!quoted('Error: found', '{"m": "x\\nError: not found"}'));
+  // A thousands separator ended the number, and a minus before a currency sign was dropped.
+  assert.ok(!quoted('Total 1', 'Total 1,200'));
+  assert.ok(!quoted('Total: 200', 'Total: 1,200'));
+  assert.ok(!quoted('200', 'Total: 1,200'), 'nor its last group');
+  assert.ok(!quoted('1,200', 'Total: 1,200,000'));
+  assert.ok(!quoted('Total $5', 'Total -$5'));
+  assert.ok(!quoted('$5', 'Total -$5'));
+  assert.ok(!quoted('Total 5', 'Total -$5'), 'the words alone are held to the same');
+  assert.ok(quoted('Total 1,200', 'Total 1,200'));
+  assert.ok(quoted('Total 1,200', 'Total 1,200.50'.replace('.50', ' due')));
+  assert.ok(quoted('Total -$5', 'Total -$5'));
+  assert.ok(quoted('Total $5', 'Total $5'));
+  assert.ok(quoted('-$5.25', 'Refund: -$5.25'));
+  assert.ok(quoted('"count": 1', '{"count": 1, "n": 200}'), 'a comma and a space end a number');
+  assert.ok(quoted('"ids": [100,200]', '{"ids": [100,200]}'), 'a list quoted whole is still found');
+  assert.ok(quoted('price - $5', 'price - $5'), 'a hyphen that is not against the sign is a hyphen');
+});
+
 test('a Seen line gives a file and a quote, however it is punctuated', () => {
   assert.deepEqual(parseSeen('evidence/s3-page.yml — `status [ref=e7]: "Status: archived"`'), {file: 'evidence/s3-page.yml', quote: 'status [ref=e7]: "Status: archived"'});
   assert.deepEqual(parseSeen('`evidence/s3-body.json` - `"a": 1`'), {file: 'evidence/s3-body.json', quote: '"a": 1'});
