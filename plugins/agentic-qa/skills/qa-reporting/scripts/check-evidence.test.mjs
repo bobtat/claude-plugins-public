@@ -94,6 +94,13 @@ test('PR 16 second review: a quote after an escaped line break is found, and a n
   assert.ok(quoted('"count": 1', '{"count": 1, "n": 200}'), 'a comma and a space end a number');
   assert.ok(quoted('"ids": [100,200]', '{"ids": [100,200]}'), 'a list quoted whole is still found');
   assert.ok(quoted('price - $5', 'price - $5'), 'a hyphen that is not against the sign is a hyphen');
+  // PR 16 third review: a formatted amount may use the minus sign U+2212, which is the same sign.
+  assert.ok(!quoted('Total 50', 'Total \u221250'));
+  assert.ok(!quoted('Total $5', 'Total \u2212$5'));
+  assert.ok(!quoted('"total": 50', '{"total": \u221250}'));
+  assert.ok(quoted('Total \u221250', 'Total \u221250'), 'quoted with it, the amount is found');
+  assert.ok(quoted('Total -50', 'Total \u221250'), 'and with the hyphen a keyboard has');
+  assert.ok(quoted('10\u221250', 'range 10\u221250'), 'between two numbers it is not a sign');
 });
 
 test('a Seen line gives a file and a quote, however it is punctuated', () => {
