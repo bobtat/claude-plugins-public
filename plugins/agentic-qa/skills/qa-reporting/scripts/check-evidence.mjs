@@ -89,7 +89,7 @@ export function stepResults(text) {
   return steps;
 }
 
-function tableRows(text) {
+export function tableRows(text) {
   const rows = [];
   let head = null;
   for (const line of String(text).split('\n')) {
@@ -396,6 +396,8 @@ function checkRun(dir, results, {twins = true} = {}) {
       const file = evidenceFile(dir, relative);
       if (!file) { problems.push(`\`Seen\` cites ${relative}, which is not in the run's evidence folder`); continue; }
       if (!own(relative)) { problems.push(`\`Seen\` cites ${relative}, which is ${owner(relative)}'s evidence: a step is judged from what was read when it ran`); continue; }
+      // What was saved before an irreversible step's action shows the record as it was, not what the action did.
+      if (/(^|[/\\])s\d+-before\.[a-z0-9]+$/i.test(relative)) { problems.push(`\`Seen\` cites ${relative}, which was saved before the step's action and shows nothing of its result`); continue; }
       if (IMAGE.test(relative)) { looked++; continue; }
       const text = readText(file);
       if (text === null) { problems.push(`\`Seen\` cites ${relative}, which is not text and cannot be quoted`); continue; }

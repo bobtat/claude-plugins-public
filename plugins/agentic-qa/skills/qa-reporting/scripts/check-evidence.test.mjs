@@ -272,6 +272,27 @@ test('evidence has to be there, be the step\'s own, and for a browser step inclu
   done();
 });
 
+test('PR 17 review: what was saved before a step\'s action is not what the step saw', () => {
+  const ROW = '- row "QA item 1734 Actions" [ref=e38]:\n  - cell "QA item 1734" [ref=e39]\n';
+  const {dir, done} = run({
+    'step-plan.md': plan(['S3', 'browser', 'ready'], ['S4', 'browser', 'ready']),
+    'step-results.md': [
+      // The record as it was, quoted as if it were the result: the list after the delete was never read.
+      entry('S3', {Verdict: 'pass', Evidence: 'evidence/s3-before.yml, evidence/s3-shot.png', Seen: 'evidence/s3-before.yml — `row "QA item 1734 Actions"`'}),
+      // The same file beside a page read after the action does not stand in for it either.
+      entry('S4', {Verdict: 'pass', Evidence: 'evidence/s4-before.yml, evidence/s4-page.yml, evidence/s4-shot.png', Seen: 'evidence/s4-page.yml — `Status: archived`'}),
+    ].join('\n'),
+    'evidence/s3-before.yml': ROW, 'evidence/s3-shot.png': PNG,
+    'evidence/s4-before.yml': ROW, 'evidence/s4-page.yml': PAGE, 'evidence/s4-shot.png': Buffer.concat([PNG, Buffer.from('4')]),
+  });
+  const check = checkEvidence(dir);
+  assert.deepEqual([...check.unbacked.keys()], ['S3']);
+  assert.deepEqual(check.unbacked.get('S3').problems, ['`Seen` cites evidence/s3-before.yml, which was saved before the step\'s action and shows nothing of its result']);
+  // And it is refused as the entry is added, when the executor can still read the page.
+  assert.match(checkEntries(dir, entry('S3', {Verdict: 'pass', Evidence: 'evidence/s3-before.yml, evidence/s3-shot.png', Seen: 'evidence/s3-before.yml — `QA item 1734`'})).flatMap(step => step.problems).join(' | '), /saved before the step's action/);
+  done();
+});
+
 // What a verifier leaves: a heading for each step that says whether it is confirmed.
 const finding = (step, status, fields = {}) => `## ${step} — ${status}\n${Object.entries(fields).map(([name, value]) => `- **${name}:** ${value}`).join('\n')}\n`;
 

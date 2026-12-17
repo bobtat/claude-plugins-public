@@ -396,7 +396,9 @@ test('browser tools that save a file or show a request', () => {
     assert.match(call('browser_snapshot', {filename: `${out}/link/s3-page.yml`}) ?? 'allowed', /outside Playwright's output directory/);
   }
   // Tools that save nothing are not this check's business, and neither are other agents.
-  assert.equal(call('browser_click', {element: 'Save', target: 'e8'}), null);
+  assert.equal(call('browser_hover', {element: 'Save', target: 'e8'}), null);
+  // A click is held by another check, which reads it from this run's page.
+  assert.match(call('browser_click', {element: 'Save', target: 'e8'}), /it has no run yet/);
   assert.equal(call('browser_navigate_back', {}), null);
   assert.equal(call('browser_snapshot', {filename: 's3-page.yml'}, 'general-purpose'), null);
   assert.equal(call('browser_snapshot', {filename: 's3-page.yml'}, null), null, 'the main session');
