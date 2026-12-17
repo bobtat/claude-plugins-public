@@ -49,7 +49,7 @@ const FIELD = /^\s*[-*]\s*\*{0,2}([A-Za-z][A-Za-z ]*?)\*{0,2}:\*{0,2}\s*(.*)$/;
 
 // Sections headed by a step, each a map from a field's name to every value it was
 // given. `heading` is the level that starts one: ## in step-results.md, ### in a plan.
-function sections(text, heading) {
+export function sections(text, heading) {
   const start = new RegExp(`^${heading}\\s+(S\\d+)\\b`);
   const other = /^#{1,6}\s/;
   const out = [];

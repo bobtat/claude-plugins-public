@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {checkEntries} from '../skills/qa-reporting/scripts/check-evidence.mjs';
+import {checkClick, checkKey, pendingProblems, readState, stateFile, writeState} from './click-check.mjs';
 
 const PLUGIN_AGENT = 'agentic-qa:';
 const EXECUTOR = 'agentic-qa:step-executor';
@@ -60,11 +61,11 @@ const DATA_ARGUMENTS = new Set(['echo', 'printf', 'pwd', 'tr', 'sleep', 'date', 
 
 // What decides this guard's behaviour, or what runs later, must not be writable
 // by the agents it guards.
-const PROTECTED_FILE = /(^|[/\\])(agentic-qa\.local\.md|[._]curlrc|[._]netrc|\.bashrc|\.bash_profile|\.bash_login|\.bash_logout|\.profile|\.zshrc|\.zshenv|\.zprofile|\.gitconfig|\.mcp\.json|settings(\.local)?\.json|target-guard\.mjs|check-evidence\.mjs|collect-record\.mjs|render-report\.mjs|hooks\.json|CLAUDE\.md|AGENTS\.md)[. ]*(:.*)?$/i;
+const PROTECTED_FILE = /(^|[/\\])(agentic-qa\.local\.md|[._]curlrc|[._]netrc|\.bashrc|\.bash_profile|\.bash_login|\.bash_logout|\.profile|\.zshrc|\.zshenv|\.zprofile|\.gitconfig|\.mcp\.json|settings(\.local)?\.json|target-guard\.mjs|click-check\.mjs|check-evidence\.mjs|collect-record\.mjs|render-report\.mjs|hooks\.json|CLAUDE\.md|AGENTS\.md)[. ]*(:.*)?$/i;
 const PROTECTED_DIR = /(^|[/\\])(\.ssh|\.git|\.husky|\.kube|\.aws|\.config|\.docker|\.gnupg)([/\\]|$)/i;
 // Windows short names reach these without spelling them, and only these are
 // refused because `RUNNER~1` is an ordinary part of a CI temp path.
-const PROTECTED_SHORT_NAME = /(^|[/\\])_?(AGENTI|CURLRC|NETRC|CLAUDE|BASHRC|BASH_|PROFIL|ZSHRC|ZSHENV|ZPROFI|GITCON|SETTIN|MCP|SSH|GIT|HUSKY|KUBE|AWS|CONFIG|DOCKER|GNUPG|TARGET|HOOKS|CHECK-|COLLEC|RENDER)[A-Z0-9_-]*~\d/i;
+const PROTECTED_SHORT_NAME = /(^|[/\\])_?(AGENTI|CURLRC|NETRC|CLAUDE|BASHRC|BASH_|PROFIL|ZSHRC|ZSHENV|ZPROFI|GITCON|SETTIN|MCP|SSH|GIT|HUSKY|KUBE|AWS|CONFIG|DOCKER|GNUPG|TARGET|HOOKS|CHECK-|CLICK-|COLLEC|RENDER)[A-Z0-9_-]*~\d/i;
 const CLAUDE_DIR = /(^|[/\\])\.claude([/\\]|$)/i;
 // A run's own files can legitimately live here: the session scratchpad.
 // Playwright's output used to, under plugins/data, which also holds every other
@@ -862,6 +863,8 @@ export function makePlace({cwd, home = os.homedir(), env = process.env, lib = pa
     // so the path is read from where the session is, whatever an earlier cd did.
     // The server's own setting climbs out of CLAUDE_PLUGIN_DATA, so that one is named when it is known.
     output: outputs.at(-1),
+    // Every directory the server may be writing in, for reading what it saved.
+    outputs: [...new Set(outputs)],
     // A file of the run as a tool saved it: in the run's evidence folder, or in
     // Playwright's output directory, where the server writes and the executor copies from.
     kept: abs => inOutputs(abs) || evidence(abs),
@@ -1258,13 +1261,29 @@ function notATool(stages, place, written) {
 // again. Now an entry that says a step ran is added only if the files it cites are
 // the step's own, exist, and hold what it quotes. The executor still has the page in
 // front of it, so it can read what it did not, or record the step as not verified.
+// Where the executor last added an entry, which is how a click, which names no file,
+// is held to a run. Set when an entry is accepted, and read by decide().
+const RECORDED = {run: null};
+
 function checkRecording(stages, use) {
   const [stage] = stages;
   if (stages.length !== 1 || stage.name !== 'cat' || typeof stage.body !== 'string' || stage.uses.length !== 1 || !use.append) {
     return spellOut(`"${use.text}" is the record of the run: an entry is added to it by one command, and nothing in it is rewritten or removed`, APPEND_IT);
   }
-  const unbacked = use.abs.flatMap(abs => checkEntries(abs.replace(/[/\\][^/\\]*$/, ''), stage.body));
-  if (!unbacked.length) return null;
+  const runs = use.abs.map(abs => abs.replace(/[/\\][^/\\]*$/, ''));
+  const unbacked = runs.flatMap(run => checkEntries(run, stage.body));
+  if (!unbacked.length) {
+    // An entry that opens an irreversible step says how the step was cleared and what
+    // it acts on. Both are held to the plan here, before anything has been clicked.
+    const opening = [...new Set(runs.flatMap(run => pendingProblems(run, stage.body)))];
+    if (opening.length) {
+      return spellOut(`the entry was not added to "${use.text}", because what it says of an irreversible step is not what the plan says — ${opening.join('; ')}`,
+        'Nothing was recorded, and the step\'s action has not been cleared. If nothing covers the step, add its pending entry with no Authorization line and end your turn with an ESCALATION for it. If the entry named the wrong record, add it once more with `Acts on` set to the record the plan names, as the page shows it',
+        'Do not send the step\'s action until its pending entry has been added');
+    }
+    RECORDED.run = runs.length === 1 ? runs[0] : null;
+    return null;
+  }
   // An entry nothing can read as a step's was added unchecked, and the step then had
   // no result any check could hold to its evidence.
   const unreadable = unbacked.find(step => step.unreadable);
@@ -1754,7 +1773,26 @@ export function decide(input, settings, env = process.env) {
   if (agent === REPORTER) return tool === 'Bash' ? checkReporterBash(args.command ?? '', settings, env, place) : null;
   if (agent === VERIFIER) return tool === 'Bash' ? checkVerifierBash(args.command ?? '', settings, env, place) : null;
   if (agent !== EXECUTOR) return null;
-  if (tool === 'Bash') return checkExecutorBash(args.command ?? '', settings, env, place) ?? checkResponseMask(args.command ?? '');
+  // What the guard keeps between calls: the run the executor records in, and whether
+  // what is open on the page was opened from the record the open step acts on.
+  const kept = place ? stateFile(place.output, input.session_id) : null;
+  if (tool === 'Bash') {
+    RECORDED.run = null;
+    const reason = checkExecutorBash(args.command ?? '', settings, env, place) ?? checkResponseMask(args.command ?? '');
+    // A new entry closes whatever a click had opened: the next step starts from nothing.
+    if (!reason && RECORDED.run && kept) writeState(kept, {run: RECORDED.run, armed: false});
+    return reason;
+  }
+  if (tool === `${PLAYWRIGHT}browser_click` || tool === `${PLAYWRIGHT}browser_press_key`) {
+    if (!place) return null;
+    const state = readState(kept);
+    const context = {state, outputs: place.outputs, output: place.output};
+    const {refuse, state: next} = tool.endsWith('browser_click') ? checkClick(args, context) : checkKey(args, context);
+    // A refusal that says what to do next is not an escalation: the executor does that.
+    if (refuse) return refuse.hint ? spellOut(refuse.reason, refuse.hint, refuse.last ?? 'If it is refused again, end your turn with an ESCALATION saying what was refused') : refuse.reason;
+    if (next && next.armed !== state?.armed) writeState(kept, next);
+    return null;
+  }
   // browser_tabs opens a tab on the url it is given, which is a navigation by another name.
   if (tool === `${PLAYWRIGHT}browser_tabs`) return args.url === undefined || args.url === null || args.url === '' || args.url === 'about:blank' ? null : checkUrl(String(args.url), settings.allowed_hosts);
   if (String(tool).startsWith(PLAYWRIGHT) && tool !== `${PLAYWRIGHT}browser_navigate`) return checkBrowserCall(tool.slice(PLAYWRIGHT.length), args, place);
