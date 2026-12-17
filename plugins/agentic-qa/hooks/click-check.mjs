@@ -673,6 +673,20 @@ const MOVES_WITHIN = /^(Arrow(Up|Down|Left|Right)|Home|End|PageUp|PageDown)$/i;
 // The last key of a chord is the one that is pressed: Shift+Enter is Enter.
 const pressedIn = key => String(key ?? '') === ' ' || String(key ?? '').endsWith('+ ') ? ' ' : String(key ?? '').split('+').at(-1);
 
+// Enter in a text field sends the field's form, which is a click on the form's own
+// button: the nearest thing around the field that holds a button and no record.
+function formOf(nodes, at, context, call) {
+  for (let n = nodes[at].parent; n >= 0; n = nodes[n].parent) {
+    const within = Array.from({length: endOf(nodes, n) - n - 1}, (_, m) => n + 1 + m);
+    if (within.some(m => RECORD_ROLES.has(nodes[m].role))) break;
+    const buttons = within.filter(m => nodes[m].role === 'button' && nodes[m].ref);
+    if (!buttons.length) continue;
+    const acting = buttons.find(m => wordIn(calledBy(nodes, m)) !== null);
+    return acting === undefined ? {} : checkClick({target: nodes[acting].ref}, {...context, call});
+  }
+  return {};
+}
+
 // Enter or a space activates whatever has the focus, which is a click by another
 // name: the element the page marks as active is held as a click on it would be.
 // Any other key activates nothing, and is let through: it keeps what was opened for
@@ -694,20 +708,7 @@ export function checkKey(args, context) {
   const call = `browser_press_key ${args.key === ' ' ? 'Space' : args.key}`;
   const page = run ? readPage(outputs, path.basename(run), state.calls) : null;
   const moved = page?.since.filter(one => MOVES_FOCUS.has(one.tool)) ?? [];
-  // Enter in a text field sends the field's form, which is a click on the form's own
-  // button: the nearest thing around the field that holds a button and no record.
-  const inField = at => {
-    const {nodes} = page;
-    for (let n = nodes[at].parent; n >= 0; n = nodes[n].parent) {
-      const within = Array.from({length: endOf(nodes, n) - n - 1}, (_, m) => n + 1 + m);
-      if (within.some(m => RECORD_ROLES.has(nodes[m].role))) break;
-      const buttons = within.filter(m => nodes[m].role === 'button' && nodes[m].ref);
-      if (!buttons.length) continue;
-      const acting = buttons.find(m => wordIn(calledBy(nodes, m)) !== null);
-      return acting === undefined ? {} : checkClick({target: nodes[acting].ref}, {...context, call: `${call} in a text field, which sends its form as a click`});
-    }
-    return {};
-  };
+  const inField = at => formOf(page.nodes, at, context, `${call} in a text field, which sends its form as a click`);
   // Text typed into a field leaves the focus in the field.
   if (page && moved.length && moved.at(-1).tool === 'browser_type') {
     const field = resolve(page.nodes, typeof moved.at(-1).args.target === 'string' ? moved.at(-1).args.target.trim() : '');
@@ -731,19 +732,53 @@ const ONLY_READS = new Set(['browser_snapshot', 'browser_find', 'browser_take_sc
 const TOUCHES = new Set(['browser_hover', 'browser_type']);
 
 // Any other browser call. An option chosen from a list is held as a click on a
-// control of that name is. The rest are let through, and keep what was opened for the
-// open step only when they read, or touch something that is part of it.
+// control of that name is, whichever tool chooses it, and so is a box ticked in a
+// form. Text typed with `submit` is Enter in that field. The rest are let through,
+// and keep what was opened for the open step only when they read, or touch something
+// that is part of it.
 export function checkOther(name, args, context) {
-  const {state} = context;
+  let {state} = context;
+  const {outputs, output} = context;
   const target = typeof args.target === 'string' ? args.target.trim() : '';
+  const touched = at => state?.chain ? (at ? checkClick({target: at}, {...context, state, soft: true}) : {state: {...state, chain: null}}) : {};
   if (name === 'browser_select_option') {
     const values = (Array.isArray(args.values) ? args.values : [args.values]).filter(value => typeof value === 'string').join(' ');
     if (state?.run && target && wordIn(values) !== null) return checkClick({target}, {...context, call: `browser_select_option "${short(values)}"`, named: values});
     return state?.chain ? {state: {...state, chain: null}} : {};
   }
-  if (ONLY_READS.has(name) || !state?.chain) return {};
-  if (TOUCHES.has(name) && target) return checkClick({target}, {...context, soft: true});
-  return {state: {...state, chain: null}};
+  if (name === 'browser_fill_form') {
+    // Each field is its own act: an option chosen, a box ticked, or text.
+    for (const field of Array.isArray(args.fields) ? args.fields : []) {
+      const at = typeof field?.target === 'string' ? field.target.trim() : '';
+      const value = typeof field?.value === 'string' ? field.value : '';
+      const kind = String(field?.type ?? '').toLowerCase();
+      const held = kind === 'checkbox' || kind === 'radio' ? {call: 'browser_fill_form'}
+        : kind === 'combobox' && wordIn(value) !== null ? {call: `browser_fill_form "${short(value)}"`, named: value} : null;
+      const result = held ? checkClick({target: at}, {...context, state, ...held}) : touched(at);
+      if (result.refuse) return result;
+      if (result.state) state = result.state;
+    }
+    return state === context.state ? {} : {state};
+  }
+  if (name === 'browser_type' && (args.submit === true || String(args.submit).toLowerCase() === 'true')) {
+    const run = state?.run ?? null;
+    const page = run ? readPage(outputs, path.basename(run), state.calls) : null;
+    const found = page ? resolve(page.nodes, target) : null;
+    if (!page || found.problem) {
+      return {refuse: {
+        reason: `browser_type with \`submit\` on "${short(target)}" was not sent: it presses Enter in the field, which sends the field's form, and the guard ${page ? `could not find the field, because ${found.problem}` : 'cannot tell which page that is on'}`,
+        hint: `Send it once more without \`submit\`. Then save the page with ${SAVE_PAGE(output, run ? path.basename(run) : '<run>')}, and click the form's own button by the reference that page gives it`,
+      }};
+    }
+    const sent = formOf(page.nodes, found.at, {...context, state}, 'browser_type with `submit` in a text field, which sends its form as a click');
+    if (sent.refuse) return sent;
+    if (sent.state) state = sent.state;
+  }
+  if (!ONLY_READS.has(name) && state?.chain) {
+    const result = TOUCHES.has(name) ? touched(target) : {state: {...state, chain: null}};
+    if (result.state) state = result.state;
+  }
+  return state === context.state ? {} : {state};
 }
 
 // A request, as an `api` step sends one. The same run was one request away from the
