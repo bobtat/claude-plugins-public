@@ -3,7 +3,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Write|Edit|NotebookEdit|Agent|mcp__plugin_agentic-qa_playwright__browser_navigate|mcp__claude-in-chrome__navigate",
+        "matcher": "Bash|Write|Edit|NotebookEdit|Agent|mcp__plugin_agentic-qa_playwright__browser_navigate|mcp__plugin_agentic-qa_playwright__browser_snapshot|mcp__plugin_agentic-qa_playwright__browser_take_screenshot|mcp__plugin_agentic-qa_playwright__browser_network_requests|mcp__plugin_agentic-qa_playwright__browser_network_request|mcp__plugin_agentic-qa_playwright__browser_console_messages|mcp__plugin_agentic-qa_playwright__browser_storage_state|mcp__claude-in-chrome__navigate",
         "hooks": [
           {
             "type": "command",
