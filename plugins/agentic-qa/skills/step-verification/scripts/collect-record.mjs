@@ -30,7 +30,8 @@ const LONG = 300;
 
 // Where the plugin tells Playwright to write: see .mcp.json, and makePlace in the guard.
 export function outputDirs(env = process.env, home = os.homedir()) {
-  const dirs = [path.join(home, '.cache', 'agentic-qa', 'playwright-output')];
+  // Both are resolved, so that the same directory reached two ways is listed once.
+  const dirs = [path.resolve(home, '.cache', 'agentic-qa', 'playwright-output')];
   if (env.CLAUDE_PLUGIN_DATA) dirs.push(path.resolve(env.CLAUDE_PLUGIN_DATA, '..', '..', '..', '..', '.cache', 'agentic-qa', 'playwright-output'));
   return [...new Set(dirs)];
 }
