@@ -11,12 +11,16 @@
 //
 // What it can show is narrow, and the report says so in these words: that a quote is in
 // a file, and that the file is the step's own. It cannot show that the quote means what
-// the entry concludes from it, or that a file came from the tool the entry says.
+// the entry concludes from it. That is the verifier's question, an agent that reads the
+// finished run, and this script reads its findings from verification.md and reports them
+// beside its own. That a file came from a tool and not from the executor's typing is
+// the guard's to hold: see checkTyped in hooks/target-guard.mjs.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 export const CHECK_FILE = 'evidence-check.md';
+export const VERIFICATION_FILE = 'verification.md';
 // Verdicts that say a step ran and something was seen.
 const JUDGED = new Set(['pass', 'fail', 'observed']);
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
@@ -53,7 +57,7 @@ function sections(text, heading) {
   for (const line of String(text).replace(/\r\n?/g, '\n').split('\n')) {
     const head = start.exec(line);
     if (head) {
-      current = {step: head[1].toUpperCase(), fields: new Map()};
+      current = {step: head[1].toUpperCase(), title: line.slice(head[0].length).trim(), fields: new Map()};
       out.push(current);
       continue;
     }
@@ -182,6 +186,43 @@ function namedFor(relative) {
   return found ? `S${Number(found[1])}` : null;
 }
 
+// What the verifier found, step by step. verification.md is written by a model, so its
+// own count is not taken: each step's heading says `confirmed` or `not confirmed`, and
+// the summary is counted here from those. The verifier only ever withholds: it gives no
+// verdict of its own, and a step it does not confirm is reported as not verified.
+export function readVerification(dir, judged, steps = new Map()) {
+  const text = read(path.join(dir, VERIFICATION_FILE));
+  const names = list => list.map(step => step.step).join(', ');
+  if (text === null) {
+    return {present: false, unconfirmed: new Map(), unread: [], lines: [],
+      summary: 'not done — there is no verification.md, so no agent has checked that each step was run and that its evidence supports its verdict'};
+  }
+  const found = new Map();
+  for (const {step, title, fields} of sections(text, '##')) {
+    const status = /\bnot\s+confirmed\b|\bunconfirmed\b/i.test(title) ? 'not confirmed' : /\bconfirmed\b/i.test(title) ? 'confirmed' : '';
+    found.set(step, {status, why: (fields.get('why') ?? []).join('; ')});
+  }
+  const unconfirmed = judged.filter(step => found.get(step.step)?.status === 'not confirmed')
+    .map(step => ({step: step.step, verdict: step.verdict, why: found.get(step.step).why || 'the verifier gave no reason'}));
+  const unread = judged.filter(step => !found.get(step.step)?.status);
+  // A step that was not run can be wrong too: skipped for a failure that did not happen.
+  const others = [...found].filter(([step, {status}]) => status === 'not confirmed' && !judged.some(one => one.step === step))
+    .map(([step, {why}]) => ({step, verdict: steps.get(step)?.verdict || 'no entry', why: why || 'the verifier gave no reason'}))
+    .sort((a, b) => number(a.step) - number(b.step));
+  let summary;
+  if (!judged.length) summary = 'no step is recorded as run, so there was nothing to verify';
+  else if (unconfirmed.length) summary = `⚠️ the verifier did not confirm ${unconfirmed.length} of ${judged.length} steps recorded as run — ${names(unconfirmed)}`;
+  else if (unread.length === judged.length) summary = '⚠️ verification.md gives no finding for any step recorded as run';
+  else summary = `✅ the verifier confirmed ${unread.length ? `${judged.length - unread.length} of ${judged.length} steps` : judged.length === 1 ? 'the 1 step' : `all ${judged.length} steps`} recorded as run`;
+  if (unread.length && unread.length < judged.length) summary += `; it gave no finding for ${unread.length} — ${names(unread)}`;
+  if (others.length) summary += `; and questioned ${others.length} recorded as not run — ${names(others)}`;
+  return {
+    present: true, unread: unread.map(step => step.step), summary,
+    unconfirmed: new Map(unconfirmed.map(step => [step.step, step])),
+    lines: [...unconfirmed, ...others].map(step => `${step.step} (recorded as ${step.verdict}), not confirmed by the verifier: ${step.why}`),
+  };
+}
+
 export function checkEvidence(dir) {
   const results = read(path.join(dir, 'step-results.md'));
   const planText = read(path.join(dir, 'step-plan.md'));
@@ -272,24 +313,23 @@ export function checkEvidence(dir) {
   else summary = `⚠️ ${unbacked.length} of ${report.length} steps recorded as run ${unbacked.length === 1 ? 'is' : 'are'} not backed by evidence — ${names(unbacked)}`;
   if (pictureOnly.length) summary += `; ${pictureOnly.length} judged from a screenshot alone — ${names(pictureOnly)}`;
 
-  // claude-in-chrome saves no page text, so on that driver the executor writes the file
-  // a quote is then found in. The check still runs, and is worth less: say so.
-  const copied = /^\*{0,2}Browser driver:?\*{0,2}:?\s*claude-in-chrome/im.test(read(path.join(dir, 'intake.md')) ?? '') && report.length > 0;
+  const verification = readVerification(dir, report, steps);
   const lines = [
     ...unbacked.flatMap(step => step.problems.map(problem => `${step.step} (recorded as ${step.verdict}): ${problem}`)),
+    ...verification.lines,
     ...report.flatMap(step => step.notes.map(note => `${step.step}, a note: ${note}`)),
-    ...(copied ? ['a note: this run used claude-in-chrome, whose tools save no page text, so the page text in evidence is the executor\'s own copy of what they returned'] : []),
     ...(noEntry.length ? [`no entry in step-results.md for ${noEntry.join(', ')}`] : []),
   ];
   return {
-    summary, lines, steps: report,
+    summary, lines, steps: report, verification,
     unbacked: new Map(unbacked.map(step => [step.step, step])),
-    counts: {judged: report.length, unbacked: unbacked.length, pictureOnly: pictureOnly.length},
+    counts: {judged: report.length, unbacked: unbacked.length, unconfirmed: verification.unconfirmed.size, pictureOnly: pictureOnly.length},
   };
 }
 
 // What the script leaves in the working directory, for the reporter to copy from and
-// for an orchestrator to read without reading the report: its first line is the result.
+// for an orchestrator to read without reading the report: its first two lines are the
+// result, this script's and the verifier's.
 export function checkFile(check) {
-  return `**Evidence check:** ${check.summary}\n${check.lines.length ? `\n${check.lines.map(line => `- ${line}`).join('\n')}\n` : ''}`;
+  return `**Evidence check:** ${check.summary}\n**Verification:** ${check.verification.summary}\n${check.lines.length ? `\n${check.lines.map(line => `- ${line}`).join('\n')}\n` : ''}`;
 }
