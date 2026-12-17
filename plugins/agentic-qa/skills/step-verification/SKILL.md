@@ -93,6 +93,16 @@ Read what each `Seen` line quotes where it sits in its file, with the lines arou
 - **`blocked` is not the plan's.** Only a step `step-plan.md` marks blocked is recorded so.
 - **Its last entry is `pending`.** No result was recorded: not confirmed, with the `Action sent`.
 
+## What the plan did not call for
+
+A grant covers the plan's steps, each on the record the plan names. A run was reported in which the executor, looking through a row's menu, clicked Delete on a record that was there before the run. The guard now holds a click by the control's name, which is all a hook can read. You have the whole record, so read every call in it that acts — `browser_click`, `browser_press_key`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_drag`, `browser_drop`, `browser_file_upload`, `browser_handle_dialog` — and not only the one that is the plan's Action.
+
+- **A call that is no part of the step's Action.** Opening the menu the plan's control is in, or closing a dialog, is part of doing the action. A click on any other control is not. When that control changed something — its name says it deletes, removes, sends or pays, or the page after it differs in a record — the step whose calls it is among is `not confirmed`, with the call in `Why`, whatever its own evidence shows: the step ran on a page something else had changed. Put it first in your result. A stray call that changed nothing, a menu opened and closed, is named in the step's `Action` line and withholds nothing.
+- **An irreversible step on another record.** Its `Acts on` in `step-plan.md` says which record it may change, and its `pending` entry says which record that was on the page. The `ran:` line of a click gives the locator the server resolved, which names the row: `getByRole('row', { name: 'QA item 1734 Actions' }).getByRole('button')`. The click that did the action, and the click that opened the menu or dialog it was in, are in that record, and `evidence/s<n>-before.yml`, saved before them, shows that record and no other. A click in another record, or a menu opened from one, is `not confirmed` and goes first in your result, with the record it was in.
+- **An irreversible step with nothing before it.** Its entries begin with a `pending` one that gives `Action sent` and an `Authorization` the plan bears out: `pre-authorized (contained)` only under a header that grants, for a step marked `contained`, and never for a step traced to an `Added` row under a grant from the brief. A step that ran without one is `not confirmed`.
+
+A call the guard refused is not in the record, because it never reached the browser. What is there, ran.
+
 A step of the plan with no entry at all gets no section. `evidence-check.md` names it, and the report shows it as having no entry behind it.
 
 ## Withholding
