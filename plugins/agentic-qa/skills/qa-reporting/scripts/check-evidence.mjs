@@ -137,36 +137,67 @@ export function parseSeen(value) {
 // White space, quoting marks and backslashes only separate them, since jq spreads a
 // body over lines and an entry is one line. A word is whole or it is another word:
 // `"count": 1` is not in `"count": 12`, nor `admin` in `administrator`. A number keeps
-// its sign and its decimals, so `50` is not `-50` and `1` is not `1.5`.
+// its sign and its decimals, so `50` is not `-50` and `1` is not `1.5`. Each token is
+// kept with where it stands, so that what is next to a match can be looked at.
 const TOKEN = /-?[\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*|[^\s"'`\\]/gu;
 const WORD = /^-?[\p{L}\p{N}_]/u;
 function tokens(text) {
+  const source = String(text);
   const out = [];
-  for (const found of String(text).matchAll(TOKEN)) {
-    let token = found[0];
-    // A hyphen is a sign only in front of a number that nothing is joined to.
-    if (token.length > 1 && token.startsWith('-') && (!/^-\p{N}/u.test(token) || /[\p{L}\p{N}_]/u.test(text[found.index - 1] ?? ''))) {
-      out.push('-');
-      token = token.slice(1);
+  const marks = [...source.matchAll(TOKEN)];
+  for (let n = 0; n < marks.length; n++) {
+    let token = marks[n][0];
+    let at = marks[n].index;
+    const joined = /[\p{L}\p{N}_]/u.test(source[at - 1] ?? '');
+    // A minus in front of a currency sign belongs to the amount: -$5 is not $5.
+    const sign = marks[n + 1];
+    const amount = marks[n + 2];
+    if (token === '-' && !joined && sign && amount && /^\p{Sc}$/u.test(sign[0]) && sign.index === at + 1 && amount.index === at + 2 && /^\p{N}/u.test(amount[0])) {
+      out.push({text: sign[0], at: sign.index, end: sign.index + 1}, {text: `-${amount[0]}`, at: amount.index, end: amount.index + amount[0].length});
+      n += 2;
+      continue;
     }
-    out.push(token);
+    // A hyphen is a sign only in front of a number that nothing is joined to.
+    if (token.length > 1 && token.startsWith('-') && (!/^-\p{N}/u.test(token) || joined)) {
+      out.push({text: '-', at, end: at + 1});
+      token = token.slice(1);
+      at += 1;
+    }
+    out.push({text: token, at, end: at + token.length});
   }
-  return out;
+  return {source, list: out};
+}
+
+// A number written with separators is one number: `1` is not in `1,200`, nor `200`.
+// A match that starts or ends inside one is no match. `[1,200]` reads the same way,
+// and a quote of its `1` alone is refused too: nothing in the text tells them apart.
+const NUMBER = /^-?\p{N}+(?:\.\p{N}+)*$/u;
+function insideNumber(hay, first, last) {
+  const a = hay.list[first];
+  const z = hay.list[last];
+  if (NUMBER.test(z.text) && /^,\p{N}{3}(?!\p{N})/u.test(hay.source.slice(z.end))) return true;
+  return /^\p{N}{3}(?!\p{N})/u.test(a.text) && /\p{N},$/u.test(hay.source.slice(Math.max(0, a.at - 2), a.at));
 }
 
 function runAt(hay, needle, from) {
-  outer: for (let i = from; i + needle.length <= hay.length; i++) {
-    for (let k = 0; k < needle.length; k++) if (hay[i + k] !== needle[k]) continue outer;
+  outer: for (let i = from; i + needle.length <= hay.list.length; i++) {
+    for (let k = 0; k < needle.length; k++) if (hay.list[i + k].text !== needle[k]) continue outer;
+    if (insideNumber(hay, i, i + needle.length - 1)) continue;
     return i;
   }
   return -1;
 }
 
+// In JSON a line break inside a value is written \n, and the word after it starts
+// where the escape ends: `x\nError` holds `Error`. An escaped backslash is taken
+// first, so the `n` of `C:\\new` stays a letter of its word.
+const unescaped = text => String(text).replace(/\\(\\|[nrt])/g, (whole, mark) => mark === '\\' ? whole : '  ');
+
 // Whether a quote is in a text: its words, numbers and punctuation, together and in
 // order; failing that, its words and numbers alone, whatever punctuation sits between
 // them. An ellipsis stands for anything. Letters keep their case: `orderId` is not
 // `order_id`, and that can be the whole finding.
-export function quoted(quote, text) {
+function holds(quote, text) {
   const parts = String(quote).split(/…|\.{3,}/).map(part => part.trim()).filter(Boolean);
   if (!parts.length) return false;
   const all = tokens(text);
@@ -174,10 +205,18 @@ export function quoted(quote, text) {
     let at = 0;
     return runs.every(run => { const i = runAt(hay, run, at); at = i + run.length; return i >= 0; });
   };
-  const exact = parts.map(tokens);
+  const exact = parts.map(part => tokens(part).list.map(token => token.text));
   if (exact.every(run => run.length) && inOrder(exact, all)) return true;
   const words = exact.map(run => run.filter(token => WORD.test(token)));
-  return words.every(run => run.length) && inOrder(words, all.filter(token => WORD.test(token)));
+  return words.every(run => run.length) && inOrder(words, {source: all.source, list: all.list.filter(token => WORD.test(token.text))});
+}
+
+// The text is read as it stands, and then with its JSON escapes read as the line
+// breaks and tabs they are. A quote found either way is in the file.
+export function quoted(quote, text) {
+  if (holds(quote, text)) return true;
+  const plain = unescaped(text);
+  return plain !== String(text) && holds(unescaped(quote), plain);
 }
 
 function readText(file) {

@@ -75,9 +75,19 @@ const maskQuery = text => String(text).replace(/\bhttps?:\/\/[^\s'"`)]+/g, url =
   return query >= 0 ? `${url.slice(0, query)}?<masked>` : url.replace(/#.*$/, fragment => fragment.replace(/=[^&;]*/g, '=<masked>'));
 });
 const base = text => String(text).split(/[/\\]/).pop();
-const links = text => [...String(text ?? '').matchAll(/\]\(([^)\s]+)\)/g)].map(found => base(found[1]));
+// The files a result links, by name. The server writes a link as it writes any path,
+// so one under `Jo Smith\out` has a space in it and one under `Jo (x)` a bracket: a
+// link is read to the last bracket of its line as well as to its first, and both
+// names are kept. Lines are split on the line feed alone, as the log is.
+const links = text => String(text ?? '').split('\n').flatMap(line => [
+  ...[...line.matchAll(/\]\(([^)\s]+)\)/g)].map(found => found[1]),
+  ...(/\]\((.*)\)/s.exec(line) ?? []).slice(1),
+]).map(base).filter(Boolean);
 
 const SECRET_NAME = /pass|token|secret|otp|credential|api.?key|\bpin\b/i;
+// A value as the server may have written it in the code it ran: as it is, and escaped
+// for each kind of quoted string.
+const spellings = secret => [secret, JSON.stringify(secret).slice(1, -1), secret.replace(/\\/g, '\\\\').replace(/'/g, "\\'"), secret.replace(/\\/g, '\\\\').replace(/`/g, '\\`')];
 
 // A call's arguments with anything typed into a field named like a secret masked, and
 // the values that were. Nothing typed into a browser should be a secret, since a tool
@@ -92,7 +102,15 @@ function safeArgs(args, code = '') {
   for (const [name, value] of Object.entries(args)) {
     if ((name === 'text' || name === 'value') && named) safe[name] = hide(value);
     else if (name === 'fields' && Array.isArray(value)) {
-      safe[name] = value.map(field => field && typeof field === 'object' && (SECRET_NAME.test(`${field.name ?? ''} ${field.element ?? ''} ${field.target ?? ''}`) || /password/i.test(String(field.type ?? ''))) ? {...field, value: hide(field.value)} : field);
+      // A form's fields are filled a line of code each. A field can be called "Field 1"
+      // and given by reference, and then only its line says it is the password box.
+      const lines = code.split('\n').filter(line => SECRET_NAME.test(line));
+      const inCode = field => typeof field.value === 'string' && field.value !== '' && lines.some(line => spellings(field.value).some(spelt => line.includes(spelt)));
+      const byName = field => SECRET_NAME.test(`${field.name ?? ''} ${field.element ?? ''} ${field.target ?? ''}`) || /password/i.test(String(field.type ?? ''));
+      const fields = value.filter(field => field && typeof field === 'object');
+      // If the code names a secret and no field can be matched to that line, any of them may be it.
+      const all = lines.length > 0 && !fields.some(field => byName(field) || inCode(field));
+      safe[name] = value.map(field => field && typeof field === 'object' && 'value' in field && (all || byName(field) || inCode(field)) ? {...field, value: hide(field.value)} : field);
     } else safe[name] = typeof value === 'string' && name !== 'filename' ? maskQuery(value) : value;
   }
   return {safe, secrets};
@@ -103,7 +121,6 @@ function safeArgs(args, code = '') {
 // the text of every string typed by that call.
 function safeCode(code, secrets) {
   if (!secrets.length) return maskQuery(code);
-  const spellings = secret => [secret, JSON.stringify(secret).slice(1, -1), secret.replace(/\\/g, '\\\\').replace(/'/g, "\\'"), secret.replace(/\\/g, '\\\\').replace(/`/g, '\\`')];
   const plain = secrets.flatMap(spellings).sort((a, b) => b.length - a.length).reduce((out, secret) => out.split(secret).join('<masked>'), code);
   return maskQuery(plain.replace(/\.(fill|type|pressSequentially|selectOption)\((['"`])(?:\\.|(?!\2)[^\\])*\2/g, '.$1($2<masked>$2'));
 }
