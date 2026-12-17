@@ -408,59 +408,101 @@ test('browser tools that save a file or show a request', () => {
   }
 });
 
-test('nothing the executor typed becomes an evidence file', () => {
+test('an evidence file is written only in the forms a tool saves one', () => {
   const {run, home, out, project, ok, done} = layout();
-  const at = (command, cwd = project) => checkExecutorBash(command, settings, {}, makePlace({cwd, home, env: {}}));
-  const typed = (command, cwd) => {
+  const mine = {...settings, allowed_commands: ['mytool']};
+  const at = (command, cwd = project) => checkExecutorBash(command, mine, {}, makePlace({cwd, home, env: {}}));
+  const typed = (command, why = /./, cwd) => {
     const reason = at(command, cwd);
     assert.match(reason ?? 'allowed', /an evidence file is what a tool returned/, command);
+    assert.match(reason, why, command);
     assert.ok(isFormRefusal(reason), command);
-    assert.match(nextStep(reason), /Save it with the tool that read it.*not verified, with Reason: not observed/);
+    assert.match(nextStep(reason), /Save it in one of the forms.*not verified, with Reason: not observed/);
   };
   const mask = RESPONSE_MASK;
+  const saved = name => `${out}/walkthrough-ABC-1-${name}`;
   // The procedure's own commands: a copy of what the server saved, a masked body, a
-  // response through the mask, a command's output.
-  ok(`cp ${out}/walkthrough-ABC-1-s1-page.yml ${run}/evidence/s1-page.yml && cp ${out}/walkthrough-ABC-1-s1-archive.png ${run}/evidence/s1-archive.png && rm ${out}/walkthrough-ABC-1-s1-page.yml ${out}/walkthrough-ABC-1-s1-archive.png && cat ${run}/evidence/s1-page.yml`);
-  ok(`jq '${mask}' ${out}/walkthrough-ABC-1-s1-request-body.json > ${run}/evidence/s1-request-body.json && rm ${out}/walkthrough-ABC-1-s1-request-body.json && cat ${run}/evidence/s1-request-body.json`);
-  ok(`sed -E 's/sid=[^;]*/sid=<masked>/' ${out}/walkthrough-ABC-1-s1-request-body.txt > ${run}/evidence/s1-request-body.txt`);
-  ok(`mv ${out}/walkthrough-ABC-1-s2-console.txt ${run}/evidence/s2-console.txt`);
+  // response through the mask, the output of the program under test.
+  ok(`cp ${saved('s1-page.yml')} ${run}/evidence/s1-page.yml && cp ${saved('s1-archive.png')} ${run}/evidence/s1-archive.png && rm ${saved('s1-page.yml')} ${saved('s1-archive.png')} && cat ${run}/evidence/s1-page.yml`);
+  ok(`jq '${mask}' ${saved('s1-request-body.json')} > ${run}/evidence/s1-request-body.json && rm ${saved('s1-request-body.json')} && cat ${run}/evidence/s1-request-body.json`);
+  ok(`jq -S '${mask}' ${saved('s1-request-body.json')} | tee ${run}/evidence/s1-request-body.json`);
+  ok(`sed -E 's/sid=[^;]*/sid=<masked>/' ${saved('s1-request-body.txt')} > ${run}/evidence/s1-request-body.txt`);
+  ok(`sed -E -e 's/"token": "[^"]*"/"token": "<masked>"/g' -e 's/(Bearer )[A-Za-z0-9._-]+/\\1<masked>/' ${saved('s1-request-body.txt')} > ${run}/evidence/s1-request-body.txt`);
+  ok(`mv ${saved('s2-console.txt')} ${run}/evidence/s2-console.txt`);
+  ok(`grep -n 'heading' ${saved('s2-page.yml')} > ${run}/evidence/s2-page.yml`);
+  ok(`head -n 200 ${saved('s2-page.yml')} | tee ${run}/evidence/s2-page.yml`);
   ok(`curl -q -sS -w '\\n{"http_status": %{http_code}}\\n%{stderr}HTTP %{http_code}\\n' https://staging.example.com/api/orders/7 | jq '${mask}' | tee ${run}/evidence/s3-response.json`);
   ok(`curl -q -sS -o /dev/null -w 'HTTP %{http_code} %{content_type}\\n' https://staging.example.com/x | tee ${run}/evidence/s3-status.txt`);
   ok(`curl -q -sS -d @${run}/payload.json -w '\\n{"http_status": %{http_code}}\\n' https://staging.example.com/api/orders | jq '${mask}' | tee ${run}/evidence/s4-response.json`);
   ok(`mytool orders list --json 2>&1 | tee ${run}/evidence/s5-output.txt`);
   ok(`mytool orders list 2>&1 | sed -E 's/token=[^ ]*/token=<masked>/' | tee ${run}/evidence/s5-output.txt`);
-  ok(`grep -n ERROR ${project}/logs/app.log | tee ${run}/evidence/s6-output.txt`);
+  ok(`mytool orders list 2>&1 | grep -v DEBUG | head -n 50 | tee -a ${run}/evidence/s5-output.txt`);
+  ok(`mytool import < ${run}/payload.json > ${run}/evidence/s5-output.txt 2>&1`);
   // A file a tool saved may be masked where it is, read, and removed.
   ok(`sed -E 's/sig=[^"&]*/sig=<masked>/' -i ${run}/evidence/s3-response.json`);
   ok(`mkdir -p ${run}/evidence && rm -f ${run}/evidence/s3-response.json`);
-  ok(`cd ${run} && cp ${out}/walkthrough-ABC-1-s1-page.yml evidence/s1-page.yml && cat evidence/s1-page.yml`);
+  ok(`cd ${run} && cp ${saved('s1-page.yml')} evidence/s1-page.yml && cat evidence/s1-page.yml`);
+  ok(`jq '.state' ${run}/evidence/s1-request-body.json`);
   // Typed text, by each way in.
-  typed(`echo '{"state": "archived"}' > ${run}/evidence/s1-request-body.json`);
-  typed(`printf '%s\\n' 'status: "Saved"' > ${run}/evidence/s1-page.yml`);
+  typed(`echo '{"state": "archived"}' > ${run}/evidence/s1-request-body.json`, /from echo, which prints what was typed/);
+  typed(`printf '%s\\n' 'status: "Saved"' > ${run}/evidence/s1-page.yml`, /from printf/);
   typed(`printf '%s\\n' '{"state":"archived"}' | jq . | tee ${run}/evidence/s1-request-body.json`);
-  typed(`cat > ${run}/evidence/s1-page.yml <<'PAGE'\n- status: "Status: archived"\nPAGE`);
+  typed(`cat > ${run}/evidence/s1-page.yml <<'PAGE'\n- status: "Status: archived"\nPAGE`, /from a heredoc/);
   typed(`tee ${run}/evidence/s1-page.yml <<'PAGE' > /dev/null\n- status: "Status: archived"\nPAGE`);
   typed(`cat <<< 'status: archived' > ${run}/evidence/s1-page.yml`);
+  typed(`mytool orders list <<'IN' | tee ${run}/evidence/s5-output.txt\nx\nIN`, /from a heredoc/);
   typed(`cd ${run} && echo 'HTTP 200' > evidence/s3-status.txt`);
-  typed(`cd ${run}/evidence && echo 'HTTP 200' > s3-status.txt`);
+  typed(`cd ${run}/evidence && echo 'HTTP 200' > s3-status.txt`, /./, project);
   typed(`echo x >> ${run}/evidence/s3-response.json`);
-  // A file typed somewhere else in the run and then copied, moved or piped in.
-  typed(`cp ${run}/notes/page.yml ${run}/evidence/s1-page.yml`);
+  typed(`touch ${run}/evidence/s3-response.json`, /from touch/);
+  typed(`tee -a ${run}/evidence/s3-response.json`, /from tee/);
+  // A file that is not one a browser tool saved: the run's own notes, another step's
+  // evidence, a file of the project that happens to say the right thing.
+  typed(`cp ${run}/notes/page.yml ${run}/evidence/s1-page.yml`, /not a file a browser tool saved/);
   typed(`mv ${run}/notes/page.yml ${run}/evidence/s1-page.yml`);
+  typed(`cp ${run}/evidence/s1-page.yml ${run}/evidence/s2-page.yml`);
+  typed(`mv ${run}/evidence/s1-page.yml ${run}/evidence/s2-page.yml`);
+  typed(`cp ${project}/test/fixtures/order.json ${run}/evidence/s3-response.json`, /not a file a browser tool saved/);
+  typed(`cp ${saved('s1-page.yml')} ${project}/README.md ${run}/evidence/`);
   typed(`cat ${run}/step-results.md | tee ${run}/evidence/s1-page.yml`);
-  typed(`jq . ${run}/notes/body.json > ${run}/evidence/s1-request-body.json`);
+  typed(`cat ${project}/test/fixtures/order.json | tee ${run}/evidence/s3-response.json`);
+  typed(`grep -n ERROR ${project}/logs/app.log | tee ${run}/evidence/s6-output.txt`);
+  typed(`jq '${mask}' ${run}/notes/body.json > ${run}/evidence/s1-request-body.json`);
+  typed(`cp ${out}/walkthrough-ABC-1-session.json ${run}/evidence/s1-request-body.json`, /not a file a browser tool saved/);
+  typed(`cp ${out}/session-1797512649725/session.md ${run}/evidence/s1-page.yml`);
+  // A program that is neither curl nor the one a person listed.
+  typed(`ls -la ${project} | tee ${run}/evidence/s6-output.txt`, /neither curl nor a program allowed_commands lists/);
+  typed(`date > ${run}/evidence/s6-output.txt`);
+  typed(`base64 ${saved('s1-archive.png')} > ${run}/evidence/s1-archive.txt`);
+  assert.match(checkExecutorBash(`mytool orders list | tee ${run}/evidence/s5-output.txt`, {...settings, allowed_commands: []}, {}, makePlace({cwd: project, home, env: {}})), /mytool is not in allowed_commands/);
+  // A filter that can put in what the tool did not return.
+  typed(`jq '.state = "archived"' ${saved('s1-request-body.json')} > ${run}/evidence/s1-request-body.json`, /a jq filter that is not the mask filter/);
+  typed(`jq -n '{state: "archived"}' > ${run}/evidence/s1-request-body.json`);
+  typed(`jq --arg s archived '${mask}' ${saved('s1-request-body.json')} > ${run}/evidence/s1-request-body.json`);
+  typed(`curl -q -sS https://staging.example.com/x | jq '${mask}' | jq '.state = "archived"' | tee ${run}/evidence/s3-response.json`, /a jq filter that is not the mask filter/);
   typed(`curl -q -sS https://staging.example.com/x | jq --slurpfile fake ${run}/notes/body.json '$fake[0]' | tee ${run}/evidence/s3-response.json`);
-  // Playwright's output directory is where evidence is copied from, so the same holds there.
-  typed(`echo '- status: "Saved"' > ${out}/walkthrough-ABC-1-s1-page.yml`);
-  typed(`cp ${run}/notes/page.yml ${out}/walkthrough-ABC-1-s1-page.yml`);
+  typed(`sed 's/"state"/"status"/' ${saved('s1-request-body.json')} > ${run}/evidence/s1-request-body.json`, /a sed that puts in more than <masked>/);
+  typed(`sed 's/open/archived<masked>/' ${saved('s1-page.yml')} > ${run}/evidence/s1-page.yml`);
+  typed(`sed 's/"state"/"status"/' -i ${run}/evidence/s1-request-body.json`, /a sed that puts in more than <masked>/);
+  typed(`sed -E 's/(not )?archived/\\1/' ${saved('s1-page.yml')} > ${run}/evidence/s1-page.yml`);
+  typed(`mytool orders list | sed 's/open/archived/' | tee ${run}/evidence/s5-output.txt`);
+  typed(`mytool orders list | tr a-z A-Z | tee ${run}/evidence/s5-output.txt`, /through tr, which can change/);
+  typed(`mytool orders list | grep -f ${run}/notes/patterns.txt | tee ${run}/evidence/s5-output.txt`, /as well as what the tool returned/);
+  typed(`cp ${saved('s1-page.yml')} ${run}/evidence/s1-page.yml | tee ${run}/evidence/s2-page.yml`);
+  // Playwright's output directory is where evidence is copied from. The browser's
+  // tools save there, and the executor puts one thing in it: a storage state.
+  typed(`echo '- status: "Saved"' > ${saved('s1-page.yml')}`, /into Playwright's output directory/);
+  typed(`cp ${run}/notes/page.yml ${saved('s1-page.yml')}`, /into Playwright's output directory/);
+  typed(`cp ${project}/test/fixtures/order.json ${saved('s1-request-body.json')}`);
+  typed(`sed -i 's/open/archived/' ${saved('s1-page.yml')}`);
+  typed(`mv ${saved('s1-page.yml')} ${saved('s2-page.yml')}`);
+  typed(`jq . ${home}/session.json > ${out}/walkthrough-ABC-1-session.json`);
   ok(`mkdir -p ${out} && cp ${home}/session.json ${out}/walkthrough-ABC-1-session.json`);
   ok(`rm ${out}/walkthrough-ABC-1-session.json ${out}/page-1.yml`);
-  // One step's evidence copied as another's is not typed. The evidence check reports it.
-  ok(`cp ${run}/evidence/s1-page.yml ${run}/evidence/s2-page.yml`);
   // Typed text still goes everywhere else in the run.
-  ok(`cat >> ${run}/step-results.md <<'ENTRY'\n## S1\n- **Verdict:** pass\nENTRY`);
   ok(`echo COMPLETE > ${run}/signals/executor-1.txt`);
   ok(`printf '%s' 'abc' > ${run}/runtime-secrets/s1-token`);
+  ok(`jq -r '[.cookies[] | .name + "=" + .value] | join("; ")' ${out}/walkthrough-ABC-1-session.json > ${run}/runtime-secrets/session-cookie`);
 
   // The browser's record of the calls it ran, and what the checks write.
   for (const command of [`rm ${out}/session-1797512649725/session.md`, `rm -rf ${out}/session-1797512649725`, `echo x >> ${out}/session-1797512649725/session.md`,
@@ -487,7 +529,8 @@ test('nothing the executor typed becomes an evidence file', () => {
     assert.match(tool(name, `${out}/session-1797512649725/session.md`) ?? 'allowed', /the browser's own record/);
     assert.match(tool(name, `${run}/verification.md`) ?? 'allowed', /never by the executor/);
     assert.match(tool(name, `${run}/browser-actions.md`) ?? 'allowed', /never by the executor/);
-    assert.equal(tool(name, `${run}/step-results.md`), null);
+    assert.match(tool(name, `${run}/step-results.md`) ?? 'allowed', /the record of the run/);
+    assert.match(nextStep(tool(name, `${run}/step-results.md`)), /cat >> <working directory>\/step-results.md <<'ENTRY'/);
     assert.equal(tool(name, `${run}/signals/executor-1.txt`), null);
   }
   // A folder called evidence that is not a run's is no concern of this rule, and the
@@ -741,14 +784,14 @@ function layout() {
 test('the executor writes only inside its run directory and Playwright\'s output', () => {
   const {run, home, out, project, ok, elsewhere, done} = layout();
   ok(`cp ${out}/page-1.png ${run}/evidence/s1-order.png && rm ${out}/page-1.png ${out}/page-1.yml`);
-  ok(`cat >> ${run}/step-results.md <<'ENTRY'\n## S1\n- **Verdict:** pass\nENTRY`);
+  ok(`cat >> ${run}/step-results.md <<'ENTRY'\n## S1\n- **Verdict:** skipped\nENTRY`);
   ok(`mkdir -p ${run}/evidence ${run}/runtime-secrets`);
   ok(`curl -q -sS -o ${run}/evidence/s3.json https://staging.example.com/x`);
   ok(`curl -q -sS https://staging.example.com/x | tee ${run}/evidence/s3.txt > /dev/null`);
   ok('curl -q -sS -o /dev/null -D - https://staging.example.com/x');
   ok('curl -q -sS -o - https://staging.example.com/x');
   ok(`sed -E 's/sig=[^"&]*/sig=<masked>/' -i ${run}/evidence/s3.txt`);
-  ok(`cp ${home}/session.json ${out}/state.json`);
+  ok(`cp ${home}/session.json ${out}/walkthrough-ABC-1-session.json`);
   ok('cp ../home/.cache/agentic-qa/playwright-output/page-1.png ../walkthrough-ABC-1/evidence/s1.png');
   // F48: a file that changes later sessions has no name on any list. It has a place.
   for (const file of [`${home}/.bash_aliases`, `${home}/.zlogin`, `${home}/.npmrc`, `${home}/Documents/PowerShell/Microsoft.PowerShell_profile.ps1`,
@@ -764,7 +807,7 @@ test('the executor writes only inside its run directory and Playwright\'s output
   elsewhere(`mv ${run}/intake.md ${project}/intake.md`);
   // The same for the file tools.
   const write = (file, tool = 'Write') => decide({agent_type: 'agentic-qa:step-executor', tool_name: tool, tool_input: {file_path: file}, cwd: project}, settings, {HOME: home});
-  assert.equal(decide({agent_type: 'agentic-qa:step-executor', tool_name: 'Write', tool_input: {file_path: `${run}/step-results.md`}, cwd: project}, settings, {}), null);
+  assert.equal(decide({agent_type: 'agentic-qa:step-executor', tool_name: 'Write', tool_input: {file_path: `${run}/notes/s1.md`}, cwd: project}, settings, {}), null);
   assert.match(write(`${project}/src/app.js`), /outside the run's working directory/);
   assert.match(write(`${home}/.bash_aliases`, 'Edit'), /outside the run's working directory/);
   // Another plugin agent has no run directory to be held to: the planner writes one of the two files.
@@ -795,6 +838,72 @@ test('F43: the executor cannot remove or move the guard', () => {
   done();
 });
 
+test('an entry is added to step-results.md only if what it records as seen is in the step\'s evidence', () => {
+  const {run, home, out, project, done} = layout();
+  const at = (command, cwd = project) => checkExecutorBash(command, settings, {}, makePlace({cwd, home, env: {}}));
+  const results = `${run}/step-results.md`;
+  fs.writeFileSync(join(run, 'step-plan.md'), ['S1 browser ready', 'S2 browser ready', 'S3 api ready', 'S4 api blocked'].map(line => line.split(' '))
+    .map(([step, surface, status]) => `### ${step} — x\n- **Surface:** ${surface}\n- **Status:** ${status}\n`).join('\n'));
+  fs.writeFileSync(join(run, 'evidence', 's1-page.yml'), '- status [ref=e7]: "Status: archived"\n');
+  fs.writeFileSync(join(run, 'evidence', 's1-archive.png'), 'png');
+  fs.writeFileSync(join(run, 'evidence', 's3-response.json'), '{\n  "state": "archived"\n}\n{\n  "http_status": 200\n}\n');
+  const add = (body, to = results) => `cat >> ${to} <<'ENTRY'\n${body}\nENTRY`;
+  const entry = (step, verdict, ...lines) => [`## ${step} — a step`, `- **Verdict:** ${verdict}`, ...lines.map(line => `- **${line.split(': ')[0]}:** ${line.slice(line.indexOf(': ') + 2)}`)].join('\n');
+  const ok = body => assert.equal(at(add(body)), null, body);
+  const refused = (body, why) => {
+    const reason = at(add(body));
+    assert.match(reason ?? 'allowed', /^the entry was not added to .*step-results\.md", because what it records as seen is not in the step's own evidence — /, body);
+    assert.match(reason, why, body);
+    assert.ok(isFormRefusal(reason));
+    assert.match(nextStep(reason), /^Nothing was recorded\. If the step's result can still be read, read it now.*Verdict: not verified and Reason: not observed.*Do not send the same entry again, and do not escalate for this/);
+  };
+  const s1 = ['Action sent: clicked button "Archive order"', 'Evidence: evidence/s1-archive.png, evidence/s1-page.yml'];
+  ok(entry('S1', 'pass', ...s1, 'Seen: evidence/s1-page.yml — `Status: archived`', 'Observed: the status reads archived'));
+  ok(`# Step Results: t\n\n${entry('S1', 'pass', ...s1, 'Seen: evidence/s1-page.yml — `Status: archived`')}`);
+  ok(entry('S3', 'pass', 'Evidence: evidence/s3-response.json', 'Seen: evidence/s3-response.json — `"state": "archived"`', 'Seen: evidence/s3-response.json — `"http_status": 200`'));
+  // As reported: what a request carried, recorded without the request being read.
+  refused(entry('S1', 'pass', ...s1, 'Seen: evidence/s1-page.yml — `"status": "archived"`', 'Observed: the PATCH carried status archived'), /S1, recorded as pass: `Seen` quotes `"status": "archived"`, which is not in evidence\/s1-page.yml/);
+  refused(entry('S1', 'pass', ...s1, 'Seen: evidence/s1-request-body.json — `"status": "archived"`'), /cites evidence\/s1-request-body.json, which is not in the run's evidence folder/);
+  // As reported: a step that never ran, recorded as observed.
+  refused(entry('S2', 'pass', 'Action sent: clicked link "Other page"', 'Observed: the Other page opened'), /S2, recorded as pass: it names no evidence file; S2, recorded as pass: it has no `Seen` line/);
+  refused(entry('S2', 'pass', 'Evidence: evidence/s1-page.yml', 'Seen: evidence/s1-page.yml — `Status: archived`'), /S1's evidence/);
+  refused(entry('S2', 'fail', 'Evidence: evidence/s2-page.yml', 'Seen: evidence/s2-page.yml — `Other`'), /not in the run's evidence folder/);
+  refused(entry('S4', 'pass', 'Evidence: evidence/s3-response.json', 'Seen: evidence/s3-response.json — `"state": "archived"`'), /step-plan.md marks it blocked/);
+  refused(entry('S3', 'observed', 'Evidence: evidence/s3-response.json', 'Seen: evidence/s3-response.json — `"state": "archived"`'), /`observed` is only for a step the plan marks `observe`/);
+  refused(`${entry('S3', 'pass', 'Evidence: evidence/s3-response.json', 'Seen: evidence/s3-response.json — `"http_status": 200`')}\n\n${entry('S2', 'pass', 'Observed: fine')}`, /^[^;]*— S2, recorded as pass/);
+  // Once the result is read and saved, the same entry is added.
+  const s2 = entry('S2', 'pass', 'Evidence: evidence/s2-other.png, evidence/s2-page.yml', 'Seen: evidence/s2-page.yml — `heading "Other"`');
+  refused(s2, /S2, recorded as pass/);
+  fs.writeFileSync(join(run, 'evidence', 's2-page.yml'), '- heading "Other" [level=1] [ref=e2]\n');
+  refused(s2, /evidence\/s2-other.png is not in the run's evidence folder/);
+  fs.writeFileSync(join(run, 'evidence', 's2-other.png'), 'png');
+  ok(s2);
+  // A step that was not run, or not read, records nothing as seen and is always added.
+  ok(entry('S2', 'not verified', 'Reason: not observed — the request\'s body: nothing read it', 'Action sent: clicked button "Archive order"', 'Evidence: evidence/s1-page.yml', 'Seen: evidence/s1-page.yml — `Status: archived`'));
+  ok(entry('S2', 'skipped', 'Reason: depends on S1, which failed', 'Evidence: none — not executed'));
+  ok(entry('S4', 'blocked', 'Reason: Unspecified Q2 unresolved', 'Evidence: none — not executed'));
+  ok(entry('S3', 'pending', 'Action sent: DELETE /api/orders/7'));
+  // An entry already in the file is not this command's to answer for.
+  fs.writeFileSync(results, `# Step Results: t\n\n${entry('S2', 'pass', 'Observed: recorded before anything checked it')}\n`);
+  ok(entry('S3', 'pass', 'Evidence: evidence/s3-response.json', 'Seen: evidence/s3-response.json — `"state": "archived"`'));
+  assert.equal(at(`cd ${run} && cat >> step-results.md <<'ENTRY'\n${entry('S3', 'skipped', 'Reason: depends on S1')}\nENTRY\necho done`), null);
+  assert.match(at(`cd ${run} && cat >> step-results.md <<'ENTRY'\n${entry('S2', 'pass', 'Observed: fine')}\nENTRY`) ?? 'allowed', /the entry was not added to "step-results.md"/);
+
+  // The file is added to by that one command, and nothing else writes it.
+  for (const command of [`echo '## S2' >> ${results}`, `cat > ${results} <<'ENTRY'\n# Step Results\nENTRY`, `cat ${run}/notes/entry.md >> ${results}`, `cat >> ${results} < ${run}/notes/entry.md`,
+    `tee -a ${results} <<'ENTRY'\n## S2\nENTRY`, `cat <<'ENTRY' | tee -a ${results}\n## S2\nENTRY`, `sed -i 's/fail/pass/' ${results}`, `cp ${run}/notes/results.md ${results}`,
+    `mv ${run}/notes/results.md ${results}`, `rm ${results}`, `sort -o ${results} ${results}`, `printf '%s\\n' '# Step Results' > ${results}`, `cd ${run} && touch step-results.md`]) {
+    const reason = at(command);
+    assert.match(reason ?? 'allowed', /is the record of the run: an entry is added to it by one command, and nothing in it is rewritten or removed/, command);
+    assert.match(nextStep(reason), /Add the entry with: cat >> <working directory>\/step-results.md <<'ENTRY'/);
+  }
+  // Reading it is as it was, and a file of that name outside a run is no concern of this.
+  for (const command of [`grep -A 12 '^## S1 ' ${results}`, `cat ${results}`, `echo x >> ${run}/notes/step-results.md`]) assert.equal(at(command), null, command);
+  // The other agents that write in a run are not held to it.
+  assert.equal(checkRunnerBash(`printf '%s\\n' '# Step Results' > ${results}`, settings, {}, makePlace({cwd: project, home, env: {}, named: true})), null);
+  done();
+});
+
 test('where a relative path lands after cd', () => {
   const {run, out, project, ok, no, elsewhere, done} = layout();
   // `cd <dir> &&` first, to a directory that exists, settles where the rest runs.
@@ -805,7 +914,7 @@ test('where a relative path lands after cd', () => {
   // A cd that opens the command, to a directory that exists, cannot have failed.
   ok(`cd ${run}; echo x > notes/a.txt`);
   // Inside a chain of && what follows a cd runs only if it worked, wherever the chain sits.
-  ok(`mkdir -p ${run}/evidence && cd ${run} && printf '%s\\n' '# Step Results' > step-results.md`);
+  ok(`mkdir -p ${run}/evidence && cd ${run} && printf '%s\\n' '# Notes' > notes.md`);
   ok(`echo start; cd ${run} && echo x > notes/a.txt`);
   ok(`cd ${run}/not-made-yet && echo x > a.txt`);
   // Once that chain ends, a cd that might have failed leaves the earlier directory possible.
@@ -816,7 +925,9 @@ test('where a relative path lands after cd', () => {
   // Wherever a second cd leaves it, both places are inside the run directory here.
   ok(`cd ${run} && cd signals || echo x > a.txt`);
   // The command from two fixture runs that failed in bash for the same reason.
-  elsewhere(`cd ${run} && cp ../../../home/.cache/agentic-qa/playwright-output/page-1.png evidence/s1.png && rm ../../../home/.cache/agentic-qa/playwright-output/page-1.png`);
+  // The copy is refused first now: from there the path names no file a browser tool saved.
+  assert.match(nextStep(checkExecutorBash(`cd ${run} && cp ../../../home/.cache/agentic-qa/playwright-output/page-1.png evidence/s1.png && rm ../../../home/.cache/agentic-qa/playwright-output/page-1.png`, settings, {}, makePlace({cwd: project, home: join(path.dirname(run), 'home'), env: {}}))), /both paths written out in full/);
+  elsewhere(`cd ${run} && rm ../../../home/.cache/agentic-qa/playwright-output/page-1.png`);
   ok(`cd ${run} && echo x > ${run}/notes/a.txt`);
   no('cd -');
   no('cd "$RUN" && ls');
@@ -856,13 +967,13 @@ test('F47: files are named literally, and curl is not handed one by an expansion
 test('F48: sed cannot write a second file, and writers take only listed options', () => {
   const {run, project, ok, no, done} = layout();
   no('sed -in p hooks.jso');
-  no(`sed -in 's/a/b/' ${run}/evidence/x.txt`);
-  no(`sed -i.bak 's/a/b/' ${run}/evidence/x.txt`);
-  ok(`sed -ni 's/a/b/p' ${run}/evidence/x.txt`);
+  no(`sed -in 's/a/b/' ${run}/notes/x.txt`);
+  no(`sed -i.bak 's/a/b/' ${run}/notes/x.txt`);
+  ok(`sed -ni 's/a/b/p' ${run}/notes/x.txt`);
   ok(`sed -n '1,5p' ${project}/README.md`);
   for (const command of [`cp -r ${run}/evidence ${run}/copy`, `cp -t ${project} ${run}/intake.md`, `cp --target-directory=${project} ${run}/intake.md`, `mkdir -m 777 ${run}/x`,
     `rm --no-preserve-root -rf ${run}/x`, `tee --output-error=exit ${run}/x`, `touch -r ${project}/a ${run}/x`, `base64 -o ${project}/x ${run}/intake.md`, `cp ${run}/intake.md`]) no(command);
-  for (const command of [`rm -rf ${run}/evidence/tmp`, `cp -fp ${run}/intake.md ${run}/copy/intake.md`, `tee -a ${run}/evidence/x.txt`, `mkdir -pv ${run}/a/b`,
+  for (const command of [`rm -rf ${run}/evidence/tmp`, `cp -fp ${run}/intake.md ${run}/copy/intake.md`, `tee -a ${run}/notes/x.txt`, `mkdir -pv ${run}/a/b`,
     `base64 -d ${run}/evidence/x.b64`, `base64 -w0 ${run}/evidence/x.png`, `rm -- ${run}/evidence/-odd-name`]) ok(command);
   done();
 });
@@ -893,8 +1004,14 @@ test('the hook process holds the executor to its place', () => {
   const {run, home, project, done} = layout();
   const env = {CLAUDE_PROJECT_DIR: project, HOME: home, USERPROFILE: home};
   const run1 = command => runHook(JSON.stringify({agent_type: 'agentic-qa:step-executor', tool_name: 'Bash', tool_input: {command}, cwd: project}), env).stdout;
-  assert.equal(run1(`echo x >> ${run}/step-results.md`), '');
-  assert.equal(run1(`cd ${run} && echo x >> step-results.md`), '');
+  assert.equal(run1(`echo x >> ${run}/notes.md`), '');
+  assert.equal(run1(`cd ${run} && echo x >> notes.md`), '');
+  assert.equal(run1(`cd ${run} && cat >> step-results.md <<'ENTRY'\n## S1 — a step\n- **Verdict:** skipped\n- **Reason:** depends on S0\nENTRY`), '');
+  // An entry that says a step ran, with nothing saved, is refused by the hook itself.
+  const entry = JSON.parse(run1(`cat >> ${run}/step-results.md <<'ENTRY'\n## S1 — a step\n- **Verdict:** pass\n- **Observed:** it worked\nENTRY`)).hookSpecificOutput;
+  assert.equal(entry.permissionDecision, 'deny');
+  assert.match(entry.permissionDecisionReason, /the entry was not added.*S1, recorded as pass: it names no evidence file.*Nothing was recorded.*not verified and Reason: not observed.*do not escalate for this/);
+  assert.doesNotMatch(entry.permissionDecisionReason, /how the command is written|end your turn with an ESCALATION/);
   const out = JSON.parse(run1(`echo x >> ${project}/notes.txt`)).hookSpecificOutput;
   assert.equal(out.permissionDecision, 'deny');
   assert.match(out.permissionDecisionReason, /outside the run's working directory.*once more writing only inside/);
