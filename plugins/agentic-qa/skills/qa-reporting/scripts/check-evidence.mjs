@@ -133,8 +133,26 @@ export function parseSeen(value) {
   return {file: found[0], quote: quote.trim()};
 }
 
-const squeeze = text => text.replace(/[\s"'`\\]/g, '');
-const words = text => text.match(/[\p{L}\p{N}_]+/gu) ?? [];
+// A text as the things a quote is made of: words, numbers and marks of punctuation.
+// White space, quoting marks and backslashes only separate them, since jq spreads a
+// body over lines and an entry is one line. A word is whole or it is another word:
+// `"count": 1` is not in `"count": 12`, nor `admin` in `administrator`. A number keeps
+// its sign and its decimals, so `50` is not `-50` and `1` is not `1.5`.
+const TOKEN = /-?[\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*|[^\s"'`\\]/gu;
+const WORD = /^-?[\p{L}\p{N}_]/u;
+function tokens(text) {
+  const out = [];
+  for (const found of String(text).matchAll(TOKEN)) {
+    let token = found[0];
+    // A hyphen is a sign only in front of a number that nothing is joined to.
+    if (token.length > 1 && token.startsWith('-') && (!/^-\p{N}/u.test(token) || /[\p{L}\p{N}_]/u.test(text[found.index - 1] ?? ''))) {
+      out.push('-');
+      token = token.slice(1);
+    }
+    out.push(token);
+  }
+  return out;
+}
 
 function runAt(hay, needle, from) {
   outer: for (let i = from; i + needle.length <= hay.length; i++) {
@@ -144,25 +162,22 @@ function runAt(hay, needle, from) {
   return -1;
 }
 
-// Whether a quote is in a text. Quoting marks and white space are ignored, since jq
-// spreads a body over lines and an entry is one line; failing that, the quote's words
-// must appear together and in order, whatever punctuation sits between them. An ellipsis
-// stands for anything. Letters keep their case: `orderId` is not `order_id`, and that
-// can be the whole finding.
+// Whether a quote is in a text: its words, numbers and punctuation, together and in
+// order; failing that, its words and numbers alone, whatever punctuation sits between
+// them. An ellipsis stands for anything. Letters keep their case: `orderId` is not
+// `order_id`, and that can be the whole finding.
 export function quoted(quote, text) {
   const parts = String(quote).split(/…|\.{3,}/).map(part => part.trim()).filter(Boolean);
   if (!parts.length) return false;
-  const exact = parts.map(squeeze);
-  if (exact.every(Boolean)) {
-    const hay = squeeze(text);
+  const all = tokens(text);
+  const inOrder = (runs, hay) => {
     let at = 0;
-    if (exact.every(part => { const i = hay.indexOf(part, at); at = i + part.length; return i >= 0; })) return true;
-  }
-  const runs = parts.map(words);
-  if (!runs.every(run => run.length)) return false;
-  const hay = words(text);
-  let at = 0;
-  return runs.every(run => { const i = runAt(hay, run, at); at = i + run.length; return i >= 0; });
+    return runs.every(run => { const i = runAt(hay, run, at); at = i + run.length; return i >= 0; });
+  };
+  const exact = parts.map(tokens);
+  if (exact.every(run => run.length) && inOrder(exact, all)) return true;
+  const words = exact.map(run => run.filter(token => WORD.test(token)));
+  return words.every(run => run.length) && inOrder(words, all.filter(token => WORD.test(token)));
 }
 
 function readText(file) {
@@ -194,12 +209,15 @@ export function readVerification(dir, judged, steps = new Map()) {
   const text = read(path.join(dir, VERIFICATION_FILE));
   const names = list => list.map(step => step.step).join(', ');
   if (text === null) {
-    return {present: false, unconfirmed: new Map(), unread: [], lines: [],
+    return {present: false, unconfirmed: new Map(), questioned: new Map(), unread: [], lines: [],
       summary: 'not done — there is no verification.md, so no agent has checked that each step was run and that its evidence supports its verdict'};
   }
   const found = new Map();
   for (const {step, title, fields} of sections(text, '##')) {
-    const status = /\bnot\s+confirmed\b|\bunconfirmed\b/i.test(title) ? 'not confirmed' : /\bconfirmed\b/i.test(title) ? 'confirmed' : '';
+    // Exactly one of the two, as the skill gives them. "could not be confirmed" and
+    // "not-confirmed" each read as confirmed to a search for the word, so anything
+    // else is no finding, and a step with no finding is not counted as confirmed.
+    const status = /^[\s—–:-]*(not confirmed|confirmed)\s*$/i.exec(title)?.[1].toLowerCase() ?? '';
     found.set(step, {status, why: (fields.get('why') ?? []).join('; ')});
   }
   const unconfirmed = judged.filter(step => found.get(step.step)?.status === 'not confirmed')
@@ -219,6 +237,7 @@ export function readVerification(dir, judged, steps = new Map()) {
   return {
     present: true, unread: unread.map(step => step.step), summary,
     unconfirmed: new Map(unconfirmed.map(step => [step.step, step])),
+    questioned: new Map(others.map(step => [step.step, step])),
     lines: [...unconfirmed, ...others].map(step => `${step.step} (recorded as ${step.verdict}), not confirmed by the verifier: ${step.why}`),
   };
 }
@@ -232,9 +251,43 @@ export function checkEvidence(dir) {
 // while the step can still be read. The guard calls this, and refuses an entry it
 // returns. Only the steps the added text names are returned, each with its problems.
 export function checkEntries(dir, added) {
+  const unreadable = unreadableEntries(added);
+  if (unreadable.length) return [{step: 'the entry', verdict: '', unreadable: true, problems: unreadable, notes: []}];
   const check = checkRun(dir, `${read(path.join(dir, 'step-results.md')) ?? ''}\n${added}`, {twins: false});
   const named = new Set(sections(added, '##').map(entry => entry.step));
   return check.steps.filter(step => named.has(step.step) && step.problems.length);
+}
+
+export const VERDICTS = 'pass, fail, observed, not verified, blocked, skipped, pending';
+
+// Why text about to be added to step-results.md cannot be read as entries, if it
+// cannot. An entry under `### S2`, `## Step S2` or `## **S2**`, or with a verdict
+// written as a mark, is one no check sees: it was added unchecked, and the step then
+// had no result anything could hold to its evidence. So what is added is entries this
+// script can read, a title line, and nothing else.
+export function unreadableEntries(added) {
+  const problems = [];
+  let entry = null;
+  const close = () => {
+    if (entry && !verdictOf(entry.verdict)) problems.push(`${entry.step} has ${entry.verdict === null ? 'no `Verdict` line' : `a \`Verdict\` that is none of ${VERDICTS}: \`${short(entry.verdict)}\``}`);
+  };
+  for (const line of String(added).replace(/\r\n?/g, '\n').split('\n')) {
+    if (!line.trim()) continue;
+    const head = /^(#{1,6})\s*(.*)$/.exec(line);
+    if (head) {
+      close();
+      entry = null;
+      const step = /^##\s+(S\d+)\b/.exec(line);
+      if (step) entry = {step: step[1].toUpperCase(), verdict: null};
+      else if (head[1].length !== 1) problems.push(`the heading \`${short(line.trim())}\` is not an entry's: an entry is headed \`## S<n> — <title>\`, with nothing between \`## \` and the step's number`);
+      continue;
+    }
+    if (!entry) { problems.push(`\`${short(line.trim())}\` is under no \`## S<n>\` heading, so it is no step's`); continue; }
+    const field = FIELD.exec(line);
+    if (field && field[1].trim().toLowerCase() === 'verdict') entry.verdict = field[2].trim();
+  }
+  close();
+  return [...new Set(problems)].slice(0, 6);
 }
 
 function checkRun(dir, results, {twins = true} = {}) {
@@ -317,7 +370,13 @@ function checkRun(dir, results, {twins = true} = {}) {
 
   const unbacked = report.filter(step => step.problems.length);
   const pictureOnly = report.filter(step => step.pictureOnly);
-  const noEntry = plan ? [...plan.keys()].filter(step => !steps.has(step)).sort((a, b) => number(a) - number(b)) : [];
+  // A step of the plan with no entry this script can read, and an entry whose verdict
+  // it cannot read. Neither is recorded as anything, so whatever the report says of
+  // such a step has no entry behind it.
+  const unread = [
+    ...[...steps.values()].filter(step => !step.verdict).map(step => ({step: step.step, verdict: 'no verdict this check can read', problems: [`its entry in step-results.md has no \`Verdict\` that is one of ${VERDICTS}`]})),
+    ...(plan ? [...plan.keys()].filter(step => !steps.has(step)) : []).map(step => ({step, verdict: 'nothing', problems: ['step-results.md has no entry for it under a heading `## S<n>`']})),
+  ].sort((a, b) => number(a.step) - number(b.step));
   const names = list => list.map(step => step.step).join(', ');
   // pass, fail and observed each say the step ran, which is what is being checked.
   let summary;
@@ -326,18 +385,20 @@ function checkRun(dir, results, {twins = true} = {}) {
   else if (!unbacked.length) summary = `✅ ${report.length === 1 ? 'the 1 step' : `all ${report.length} steps`} recorded as run ${report.length === 1 ? 'quotes its' : 'quote their'} own evidence`;
   else summary = `⚠️ ${unbacked.length} of ${report.length} steps recorded as run ${unbacked.length === 1 ? 'is' : 'are'} not backed by evidence — ${names(unbacked)}`;
   if (pictureOnly.length) summary += `; ${pictureOnly.length} judged from a screenshot alone — ${names(pictureOnly)}`;
+  if (unread.length && results !== null) summary = `${summary.replace(/^✅ /, '⚠️ ')}; ${unread.length === 1 ? '1 step has' : `${unread.length} steps have`} no entry this check can read — ${names(unread)}`;
 
   const verification = readVerification(dir, report, steps);
   const lines = [
     ...unbacked.flatMap(step => step.problems.map(problem => `${step.step} (recorded as ${step.verdict}): ${problem}`)),
     ...verification.lines,
+    ...(results === null ? [] : unread.map(step => `${step.step}: ${step.problems[0]}`)),
     ...report.flatMap(step => step.notes.map(note => `${step.step}, a note: ${note}`)),
-    ...(noEntry.length ? [`no entry in step-results.md for ${noEntry.join(', ')}`] : []),
   ];
   return {
     summary, lines, steps: report, verification,
     unbacked: new Map(unbacked.map(step => [step.step, step])),
-    counts: {judged: report.length, unbacked: unbacked.length, unconfirmed: verification.unconfirmed.size, pictureOnly: pictureOnly.length},
+    unread: new Map(results === null ? [] : unread.map(step => [step.step, step])),
+    counts: {judged: report.length, unbacked: unbacked.length, unconfirmed: verification.unconfirmed.size, questioned: verification.questioned.size, unread: results === null ? 0 : unread.length, pictureOnly: pictureOnly.length},
   };
 }
 
