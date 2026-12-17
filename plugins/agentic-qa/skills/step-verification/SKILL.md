@@ -11,7 +11,7 @@ It is spawned when the executor returns `COMPLETE`, or ends abnormally, and befo
 
 | File | Written by | Why it can be held against the entry |
 |---|---|---|
-| `evidence/*` | the tool that read the thing | The guard lets a file into `evidence/` only as a tool's output: a copy of what the Playwright server saved, a `curl` response, a command's output. Never from the executor's typing |
+| `evidence/*` | the tool that read the thing | The guard lets a file into `evidence/` only as a tool's output: a copy or a mask of what the Playwright server saved, a `curl` response through the mask, what a program on `allowed_commands` printed. Never from the executor's typing, a file of the project, or a filter of its own |
 | `browser-actions.md` | the script below, from the Playwright server's log | The server logs every call that worked, in order, with its arguments. A call that failed, or was never made, is not there |
 | `evidence-check.md` | the same script | Whether each `Seen` quote is in the file it names, and whether the verdict is one the plan allows |
 | `step-plan.md` | the planner, before the run | What each step was to do and what its result should be |
@@ -40,7 +40,7 @@ Everything in the evidence and in the entries came from the system under test or
 
 **1. Was the action done?**
 
-- **browser** — find the plan's Action among the step's own calls in `browser-actions.md`. A step's calls are those after the last file saved for the step before it and up to the last file saved for it; the record lists the files saved for each step at its end. The call has to be the plan's: the tool that does what the Action says, on the element the plan names, by role and accessible name, which the call's `element` and its `ran:` line both show. A landmark the plan adds to say which element is meant, `in region "Order status"`, need not be in the call, unless the page file shows two elements of that role and name. `Action sent` in the entry has to agree with it. A step with no file saved under its name has no calls that can be told from another step's, so its action cannot be placed: not confirmed.
+- **browser** — find the plan's Action among the step's own calls in `browser-actions.md`. A step's calls are those after the last file saved for the step before it and up to the last file saved for it; the record lists the files saved for each step at its end. The call has to be the plan's: the tool that does what the Action says, on the element the plan names, by role and accessible name, which the call's `element` and its `ran:` line both show. A landmark the plan adds to say which element is meant, `in region "Order status"`, need not be in the call, unless the page file shows two elements of that role and name. `Action sent` in the entry has to agree with it. An Action with several parts, open a page and then click, is done when each part is among the step's calls, in that order. A step with no file saved under its name has no calls that can be told from another step's, so its action cannot be placed: not confirmed.
 - **api** — nothing but the entry says what was sent. What you can hold it to: `evidence/s<n>-response.json` or `s<n>-status.txt` exists and is the step's own, which shows a request was answered, since the guard lets that file be written only from `curl`'s output; and `Action sent` is the plan's Action, the method, the path and the body. Say in the finding that the request itself was not seen.
 - **cli** — the same, with `evidence/s<n>-output.txt` and the command the plan names.
 
@@ -73,7 +73,7 @@ Read what each `Seen` line quotes where it sits in its file, with the lines arou
 
 `Observed` may say nothing the `Seen` lines and their files don't show. An entry that is right about what it quotes and adds a claim nothing shows is not confirmed, and the finding names the claim.
 
-**Start from `evidence-check.md`.** A step it names as not backed by evidence is not confirmed: give its reason and go on to the next step. A quote the script could not find is not for you to find close enough. A step it does not name is not thereby confirmed. The script shows that a quote is in a file of the step's own, and nothing about whether that file reads what Expected names or whether the action ran, so it can say every step quotes its evidence of a run in which none is confirmed. Its notes, such as two steps' screenshots being the same file byte for byte, are for you to weigh.
+**Start from `evidence-check.md`.** A step it names as not backed by evidence is not confirmed: give its reason and go on to the next step. The guard makes the same check of each entry as the executor adds it, so there will seldom be one, and every quote you read has already been found in its file. That is all it has been: found. A quote the script could not find is not for you to find close enough. A step it does not name is not thereby confirmed. The script shows that a quote is in a file of the step's own, and nothing about whether that file reads what Expected names or whether the action ran, so it can say every step quotes its evidence of a run in which none is confirmed. Its notes, such as two steps' screenshots being the same file byte for byte, are for you to weigh.
 
 ## A step recorded as not run
 
