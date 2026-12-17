@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {checkExecutorBash, checkReporterBash, checkResponseMask, checkRestrictedBash, checkRunnerBash, RENDERER, REPORTER_COMMANDS, RESPONSE_MASK, checkUrl, decide, EXECUTOR_COMMANDS, isFormRefusal, loadSettings, makePlace, nextStep, parseSettings, RUNNER_COMMANDS} from './target-guard.mjs';
+import {checkExecutorBash, checkReporterBash, checkResponseMask, checkRestrictedBash, checkRunnerBash, checkVerifierBash, COLLECTOR, RENDERER, VERIFIER_COMMANDS, REPORTER_COMMANDS, RESPONSE_MASK, checkUrl, decide, EXECUTOR_COMMANDS, isFormRefusal, loadSettings, makePlace, nextStep, parseSettings, RUNNER_COMMANDS} from './target-guard.mjs';
 
 // Fixture paths are written into bash commands, where an unquoted backslash escapes
 // the next character, so on Windows they use forward slashes, as an agent there would.
@@ -408,6 +408,145 @@ test('browser tools that save a file or show a request', () => {
   }
 });
 
+test('nothing the executor typed becomes an evidence file', () => {
+  const {run, home, out, project, ok, done} = layout();
+  const at = (command, cwd = project) => checkExecutorBash(command, settings, {}, makePlace({cwd, home, env: {}}));
+  const typed = (command, cwd) => {
+    const reason = at(command, cwd);
+    assert.match(reason ?? 'allowed', /an evidence file is what a tool returned/, command);
+    assert.ok(isFormRefusal(reason), command);
+    assert.match(nextStep(reason), /Save it with the tool that read it.*not verified, with Reason: not observed/);
+  };
+  const mask = RESPONSE_MASK;
+  // The procedure's own commands: a copy of what the server saved, a masked body, a
+  // response through the mask, a command's output.
+  ok(`cp ${out}/walkthrough-ABC-1-s1-page.yml ${run}/evidence/s1-page.yml && cp ${out}/walkthrough-ABC-1-s1-archive.png ${run}/evidence/s1-archive.png && rm ${out}/walkthrough-ABC-1-s1-page.yml ${out}/walkthrough-ABC-1-s1-archive.png && cat ${run}/evidence/s1-page.yml`);
+  ok(`jq '${mask}' ${out}/walkthrough-ABC-1-s1-request-body.json > ${run}/evidence/s1-request-body.json && rm ${out}/walkthrough-ABC-1-s1-request-body.json && cat ${run}/evidence/s1-request-body.json`);
+  ok(`sed -E 's/sid=[^;]*/sid=<masked>/' ${out}/walkthrough-ABC-1-s1-request-body.txt > ${run}/evidence/s1-request-body.txt`);
+  ok(`mv ${out}/walkthrough-ABC-1-s2-console.txt ${run}/evidence/s2-console.txt`);
+  ok(`curl -q -sS -w '\\n{"http_status": %{http_code}}\\n%{stderr}HTTP %{http_code}\\n' https://staging.example.com/api/orders/7 | jq '${mask}' | tee ${run}/evidence/s3-response.json`);
+  ok(`curl -q -sS -o /dev/null -w 'HTTP %{http_code} %{content_type}\\n' https://staging.example.com/x | tee ${run}/evidence/s3-status.txt`);
+  ok(`curl -q -sS -d @${run}/payload.json -w '\\n{"http_status": %{http_code}}\\n' https://staging.example.com/api/orders | jq '${mask}' | tee ${run}/evidence/s4-response.json`);
+  ok(`mytool orders list --json 2>&1 | tee ${run}/evidence/s5-output.txt`);
+  ok(`mytool orders list 2>&1 | sed -E 's/token=[^ ]*/token=<masked>/' | tee ${run}/evidence/s5-output.txt`);
+  ok(`grep -n ERROR ${project}/logs/app.log | tee ${run}/evidence/s6-output.txt`);
+  // A file a tool saved may be masked where it is, read, and removed.
+  ok(`sed -E 's/sig=[^"&]*/sig=<masked>/' -i ${run}/evidence/s3-response.json`);
+  ok(`mkdir -p ${run}/evidence && rm -f ${run}/evidence/s3-response.json`);
+  ok(`cd ${run} && cp ${out}/walkthrough-ABC-1-s1-page.yml evidence/s1-page.yml && cat evidence/s1-page.yml`);
+  // Typed text, by each way in.
+  typed(`echo '{"state": "archived"}' > ${run}/evidence/s1-request-body.json`);
+  typed(`printf '%s\\n' 'status: "Saved"' > ${run}/evidence/s1-page.yml`);
+  typed(`printf '%s\\n' '{"state":"archived"}' | jq . | tee ${run}/evidence/s1-request-body.json`);
+  typed(`cat > ${run}/evidence/s1-page.yml <<'PAGE'\n- status: "Status: archived"\nPAGE`);
+  typed(`tee ${run}/evidence/s1-page.yml <<'PAGE' > /dev/null\n- status: "Status: archived"\nPAGE`);
+  typed(`cat <<< 'status: archived' > ${run}/evidence/s1-page.yml`);
+  typed(`cd ${run} && echo 'HTTP 200' > evidence/s3-status.txt`);
+  typed(`cd ${run}/evidence && echo 'HTTP 200' > s3-status.txt`);
+  typed(`echo x >> ${run}/evidence/s3-response.json`);
+  // A file typed somewhere else in the run and then copied, moved or piped in.
+  typed(`cp ${run}/notes/page.yml ${run}/evidence/s1-page.yml`);
+  typed(`mv ${run}/notes/page.yml ${run}/evidence/s1-page.yml`);
+  typed(`cat ${run}/step-results.md | tee ${run}/evidence/s1-page.yml`);
+  typed(`jq . ${run}/notes/body.json > ${run}/evidence/s1-request-body.json`);
+  typed(`curl -q -sS https://staging.example.com/x | jq --slurpfile fake ${run}/notes/body.json '$fake[0]' | tee ${run}/evidence/s3-response.json`);
+  // Playwright's output directory is where evidence is copied from, so the same holds there.
+  typed(`echo '- status: "Saved"' > ${out}/walkthrough-ABC-1-s1-page.yml`);
+  typed(`cp ${run}/notes/page.yml ${out}/walkthrough-ABC-1-s1-page.yml`);
+  ok(`mkdir -p ${out} && cp ${home}/session.json ${out}/walkthrough-ABC-1-session.json`);
+  ok(`rm ${out}/walkthrough-ABC-1-session.json ${out}/page-1.yml`);
+  // One step's evidence copied as another's is not typed. The evidence check reports it.
+  ok(`cp ${run}/evidence/s1-page.yml ${run}/evidence/s2-page.yml`);
+  // Typed text still goes everywhere else in the run.
+  ok(`cat >> ${run}/step-results.md <<'ENTRY'\n## S1\n- **Verdict:** pass\nENTRY`);
+  ok(`echo COMPLETE > ${run}/signals/executor-1.txt`);
+  ok(`printf '%s' 'abc' > ${run}/runtime-secrets/s1-token`);
+
+  // The browser's record of the calls it ran, and what the checks write.
+  for (const command of [`rm ${out}/session-1797512649725/session.md`, `rm -rf ${out}/session-1797512649725`, `echo x >> ${out}/session-1797512649725/session.md`,
+    `cp ${home}/session.md ${out}/session-1797512649725/session.md`, `mv ${out}/session-1797512649725 ${out}/gone`, `sed -i 's/e8/e9/' ${out}/session-1797512649725/session.md`]) {
+    assert.match(at(command) ?? 'allowed', /the browser's own record of the calls it ran/, command);
+    assert.ok(!isFormRefusal(at(command)), command);
+  }
+  ok(`grep -c 'Tool call' ${out}/session-1797512649725/session.md`);
+  for (const name of ['browser-actions.md', 'verification.md', 'evidence-check.md']) {
+    for (const command of [`echo x > ${run}/${name}`, `cat > ${run}/${name} <<'X'\n## S1 — confirmed\nX`, `rm ${run}/${name}`, `cp ${home}/x.md ${run}/${name}`, `cd ${run} && touch ${name}`]) {
+      assert.match(at(command) ?? 'allowed', /written by the scripts that check a run and by the verifier, never by the executor/, command);
+    }
+  }
+  ok(`cat ${run}/evidence-check.md`);
+
+  // The same for the file tools.
+  const tool = (name, file) => decide({agent_type: 'agentic-qa:step-executor', tool_name: name, tool_input: {file_path: file}, cwd: project}, settings, {CLAUDE_PLUGIN_DATA: join(home, '.claude', 'plugins', 'data', 'agentic-qa')});
+  for (const name of ['Write', 'Edit']) {
+    for (const file of [`${run}/evidence/s1-page.yml`, `${run}/evidence/new/s1-page.yml`, `${out}/walkthrough-ABC-1-s1-page.yml`]) {
+      const reason = tool(name, file);
+      assert.match(reason ?? 'allowed', /from what the executor typed/, `${name} ${file}`);
+      assert.ok(isFormRefusal(reason));
+    }
+    assert.match(tool(name, `${out}/session-1797512649725/session.md`) ?? 'allowed', /the browser's own record/);
+    assert.match(tool(name, `${run}/verification.md`) ?? 'allowed', /never by the executor/);
+    assert.match(tool(name, `${run}/browser-actions.md`) ?? 'allowed', /never by the executor/);
+    assert.equal(tool(name, `${run}/step-results.md`), null);
+    assert.equal(tool(name, `${run}/signals/executor-1.txt`), null);
+  }
+  // A folder called evidence that is not a run's is no concern of this rule, and the
+  // reporter, which copies evidence to a report destination, is not held to it.
+  ok(`echo x > ${run}/notes/evidence/a.txt`);
+  const destination = join(path.dirname(run), 'reports', 'walkthrough-ABC-1');
+  assert.equal(checkReporterBash(`mkdir -p ${destination}/evidence && cp ${run}/evidence/s1-page.yml ${destination}/evidence/s1-page.yml`, settings, {}, makePlace({cwd: project, home, env: {}, named: true})), null);
+  done();
+});
+
+test('the verifier reads a run, runs its one script, and writes only its findings', () => {
+  const {run, home, out, project, done} = layout();
+  const place = () => makePlace({cwd: project, home, env: {}});
+  const script = join(home, '.claude', 'plugins', 'cache', 'm', 'agentic-qa', '0.23.0', 'skills', 'step-verification', 'scripts', 'collect-record.mjs');
+  fs.mkdirSync(path.dirname(script), {recursive: true});
+  fs.writeFileSync(script, '');
+  const at = command => checkVerifierBash(command, settings, {}, place(), script);
+  const ok = command => assert.equal(at(command), null, command);
+  const no = command => assert.ok(at(command), `should refuse: ${command}`);
+  ok(`node "${script}" "${run}"`);
+  ok(`node ${script} ${run} && cat ${run}/browser-actions.md`);
+  ok(`cat ${run}/step-plan.md ${run}/step-results.md`);
+  ok(`cd ${run} && grep -n -A 12 '^## S3 ' step-results.md && cat evidence/s3-request-body.json`);
+  ok(`sed -n '/^### S3/,/^### S4/p' ${run}/step-plan.md`);
+  ok(`jq . ${run}/evidence/s3-response.json | head -n 40`);
+  ok(`ls ${run}/evidence && wc -c ${run}/evidence/s1-page.yml`);
+  ok(`printf '%s\\n' 'VERIFIED: all 7 confirmed' > ${run}/signals/verifier-1.txt`);
+  ok(`cat > ${run}/verification.md <<'FOUND'\n# Verification\n## S1 — confirmed\nFOUND`);
+  // One script, and only for a run directory.
+  no(`node ${script}`);
+  no(`node ${script} ${run} --anything`);
+  no(`node ${script} ${project}`);
+  no(`node ${RENDERER} ${run}`);
+  no(`node ${run}/evidence/x.mjs ${run}`);
+  no(`node -e "require('fs').rmSync('${run}')"`);
+  no(`node "$SCRIPT" ${run}`);
+  assert.equal(checkVerifierBash(`node "${COLLECTOR}" "${run}"`, settings, {}, place()), null, 'the script this plugin ships');
+  // It changes nothing the executor left, and writes nowhere else.
+  for (const command of [`echo x >> ${run}/step-results.md`, `sed -i 's/fail/pass/' ${run}/step-results.md`, `echo x > ${run}/evidence/s1-page.yml`, `sed -i 's/open/archived/' ${run}/evidence/s1-page.yml`,
+    `echo x > ${run}/step-plan.md`, `echo x > ${run}/walkthrough-report.md`, `echo x > ${run}/browser-actions.md`, `echo x > ${project}/verification.md`, `echo x > ${home}/signals/a.txt`, `sort -o ${run}/step-results.md ${run}/step-results.md`]) no(command);
+  // No program that writes, removes or reaches the network.
+  for (const name of ['rm', 'mv', 'cp', 'tee', 'touch', 'mkdir', 'curl', 'python3', 'bash', 'gh', 'git']) {
+    assert.ok(!VERIFIER_COMMANDS.has(name), name);
+    no(`${name} ${run}/x`);
+  }
+  const tool = (name, file) => decide({agent_type: 'agentic-qa:step-verifier', tool_name: name, tool_input: {file_path: file}, cwd: project}, settings, {HOME: home, CLAUDE_PROJECT_DIR: project});
+  assert.equal(tool('Write', `${run}/verification.md`), null);
+  assert.equal(tool('Write', `${run}/signals/verifier-1.txt`), null);
+  for (const file of [`${run}/step-results.md`, `${run}/evidence/s1-page.yml`, `${run}/step-plan.md`, `${run}/walkthrough-report.md`, `${run}/browser-actions.md`, `${project}/verification.md`, `${home}/.bashrc`, `${out}/x.yml`]) {
+    assert.ok(tool('Write', file), `the verifier should not write ${file}`);
+    assert.ok(tool('Edit', file), `the verifier should not edit ${file}`);
+  }
+  const bash = command => decide({agent_type: 'agentic-qa:step-verifier', tool_name: 'Bash', tool_input: {command}, cwd: project}, settings, {HOME: home, CLAUDE_PROJECT_DIR: project});
+  assert.equal(bash(`cat ${run}/step-results.md`), null);
+  assert.ok(bash(`curl -q https://staging.example.com/x`));
+  assert.ok(bash(`rm -rf ${run}/evidence`));
+  done();
+});
+
 function runHook(input, env = {}) {
   const script = fileURLToPath(new URL('./target-guard.mjs', import.meta.url));
   return spawnSync(process.execPath, [script], {input, encoding: 'utf8', env: {...process.env, ...env}});
@@ -660,25 +799,25 @@ test('where a relative path lands after cd', () => {
   const {run, out, project, ok, no, elsewhere, done} = layout();
   // `cd <dir> &&` first, to a directory that exists, settles where the rest runs.
   ok(`cd ${run} && mkdir -p evidence && cp ${out}/page-1.png evidence/s1.png && cat >> step-results.md <<'ENTRY'\n## S1\nENTRY`);
-  ok(`cd ${run} && printf '%s\\n' '{"a":1}' > evidence/s3.json\ncat >> step-results.md <<'ENTRY'\n## S3\nENTRY`);
+  ok(`cd ${run} && printf '%s\\n' '{"a":1}' > runtime-secrets/s3.json\ncat >> step-results.md <<'ENTRY'\n## S3\nENTRY`);
   ok(`cd ${out} && grep -n 'button "Search"' page-1.yml; rm page-1.yml`);
   // A cd that might fail leaves the shell where it was, so the path must be good there too.
   // A cd that opens the command, to a directory that exists, cannot have failed.
-  ok(`cd ${run}; echo x > evidence/a.txt`);
+  ok(`cd ${run}; echo x > notes/a.txt`);
   // Inside a chain of && what follows a cd runs only if it worked, wherever the chain sits.
   ok(`mkdir -p ${run}/evidence && cd ${run} && printf '%s\\n' '# Step Results' > step-results.md`);
-  ok(`echo start; cd ${run} && echo x > evidence/a.txt`);
+  ok(`echo start; cd ${run} && echo x > notes/a.txt`);
   ok(`cd ${run}/not-made-yet && echo x > a.txt`);
   // Once that chain ends, a cd that might have failed leaves the earlier directory possible.
-  elsewhere(`mkdir -p ${run}/evidence && cd ${run} && ls\necho x > evidence/a.txt`);
-  elsewhere(`echo start; cd ${run} && ls; echo x > evidence/a.txt`);
+  elsewhere(`mkdir -p ${run}/evidence && cd ${run} && ls\necho x > notes/a.txt`);
+  elsewhere(`echo start; cd ${run} && ls; echo x > notes/a.txt`);
   elsewhere(`cd ${run}/not-made-yet; echo x > a.txt`);
   elsewhere(`cd ${run} && cd .. || echo x > a.txt`);
   // Wherever a second cd leaves it, both places are inside the run directory here.
-  ok(`cd ${run} && cd evidence || echo x > a.txt`);
+  ok(`cd ${run} && cd signals || echo x > a.txt`);
   // The command from two fixture runs that failed in bash for the same reason.
   elsewhere(`cd ${run} && cp ../../../home/.cache/agentic-qa/playwright-output/page-1.png evidence/s1.png && rm ../../../home/.cache/agentic-qa/playwright-output/page-1.png`);
-  ok(`cd ${run} && echo x > ${run}/evidence/a.txt`);
+  ok(`cd ${run} && echo x > ${run}/notes/a.txt`);
   no('cd -');
   no('cd "$RUN" && ls');
   no(`cd ${path.dirname(run)}/walk* && ls`);
@@ -723,7 +862,7 @@ test('F48: sed cannot write a second file, and writers take only listed options'
   ok(`sed -n '1,5p' ${project}/README.md`);
   for (const command of [`cp -r ${run}/evidence ${run}/copy`, `cp -t ${project} ${run}/intake.md`, `cp --target-directory=${project} ${run}/intake.md`, `mkdir -m 777 ${run}/x`,
     `rm --no-preserve-root -rf ${run}/x`, `tee --output-error=exit ${run}/x`, `touch -r ${project}/a ${run}/x`, `base64 -o ${project}/x ${run}/intake.md`, `cp ${run}/intake.md`]) no(command);
-  for (const command of [`rm -rf ${run}/evidence/tmp`, `cp -fp ${run}/intake.md ${run}/evidence/intake.md`, `tee -a ${run}/evidence/x.txt`, `mkdir -pv ${run}/a/b`,
+  for (const command of [`rm -rf ${run}/evidence/tmp`, `cp -fp ${run}/intake.md ${run}/copy/intake.md`, `tee -a ${run}/evidence/x.txt`, `mkdir -pv ${run}/a/b`,
     `base64 -d ${run}/evidence/x.b64`, `base64 -w0 ${run}/evidence/x.png`, `rm -- ${run}/evidence/-odd-name`]) ok(command);
   done();
 });
