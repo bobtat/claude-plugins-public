@@ -1,6 +1,6 @@
 ---
 name: qa-reporting
-description: The procedure agentic-qa:qa-reporter follows when building the walkthrough report — a live, incrementally-updated report while agentic-qa:step-executor runs, and the finished, self-contained HTML deliverable at finalization. Governs the report template, the Traceability table, the report-destination sync, the finalization self-check, and screenshot embedding. Loaded by that agent. An orchestrator runs this phase from /agentic-qa:walkthrough or agentic-qa:qa-runner and does not load it.
+description: The procedure agentic-qa:qa-reporter follows when building the walkthrough report — a live, incrementally-updated report while agentic-qa:step-executor runs, and the finished, self-contained HTML deliverable at finalization. Governs the report template, the Traceability table, the report-destination sync, the finalization self-check, the evidence check and what it does to a verdict, and screenshot embedding. Loaded by that agent. An orchestrator runs this phase from /agentic-qa:walkthrough or agentic-qa:qa-runner and does not load it.
 ---
 
 ## Overview
@@ -13,7 +13,7 @@ From then on the reporter is resumed by message, never left waiting — a spawne
 
 **Live updates are on or off for the whole run,** and the reporter's spawn prompt says which. On, the report is brought up to date after every step, for someone watching it or its copy at a report destination. Off, no `S<n>` arrives: the skeleton's `Status` reads `⏳ In progress — filled in when the run pauses and when it ends`, and the report is rebuilt from `step-results.md` on `paused` and on `final`. The finished report is the same either way. What follows applies to every wake in both modes.
 
-On every wake, rebuild from `step-results.md` rather than from the message: fill in every `Traceability` row and detail section that has a result the report doesn't show yet, evidence linked by relative path rather than described in prose. A late nudge costs nothing this way. Read from the first step whose row has no final verdict yet, not the whole file — a step whose last entry was `pending` still counts as unfinished, so it is read again — and change the report with `Edit` rather than rewriting it. The file grows by an entry per step and the reporter wakes once per step, so reading or writing all of it every time makes a long run's cost grow with the square of its length. At `final` the whole file is read once, for the self-check. On `paused: <reason>`, note it too — `⏸ paused, waiting on SSO login` — so a report checked mid-wait shows a real status, not silence; `resumed` clears it.
+On every wake, rebuild from `step-results.md` rather than from the message: fill in every `Traceability` row and detail section that has a result the report doesn't show yet, evidence linked by relative path rather than described in prose, and the entry's `Seen` lines copied as written. A late nudge costs nothing this way. Read from the first step whose row has no final verdict yet, not the whole file — a step whose last entry was `pending` still counts as unfinished, so it is read again — and change the report with `Edit` rather than rewriting it. The file grows by an entry per step and the reporter wakes once per step, so reading or writing all of it every time makes a long run's cost grow with the square of its length. At `final` the whole file is read once, for the self-check. On `paused: <reason>`, note it too — `⏸ paused, waiting on SSO login` — so a report checked mid-wait shows a real status, not silence; `resumed` clears it.
 
 If `intake.md` names a report destination, the reporter makes that folder if it isn't there, and every update is copied there too with `cp`, alongside the working-directory copy, not just once at the end. Copy it, never write it out a second time: written output is the most expensive thing the reporter produces. That path is already specific to this run; never write to the folder above it. A failure to reach that destination gets noted and does not stop anything — the working-directory copy is always the real one. `walkthrough-report.html` is different: it only exists once, at finalization (see below), so it copies to the destination once, alongside the others, not incrementally.
 
@@ -30,10 +30,32 @@ Send the reporter `final` once `step-executor` returns `COMPLETE`, then wait on 
    - Every step from `step-plan.md` is present in the report.
    - The `Summary` counts match the actual entries.
    - Every `Evidence` path points to a file that actually exists.
-5. Render `walkthrough-report.html` from the finished `walkthrough-report.md`.
+5. Render `walkthrough-report.html` from the finished `walkthrough-report.md`, and read the **evidence check** the script prints. If it names a step as not backed by evidence that the report still shows with the verdict it was recorded with, the report isn't finished: change it as The evidence check, below, says, and render once more.
 6. Write the HTML report's absolute path to `signals/report-done.txt`, as its last act on the run, then return `done: <absolute path to walkthrough-report.html>`. The file is the signal that the report is finished — Phase 5 waits on it, because a returned result does not reliably reach the orchestrator (see `agentic-qa:agentic-qa`'s Agent messaging).
 
 A run with any `blocked`, `skipped` or `not verified` step states that in the `Status` line itself, not just as a nonzero count buried in `Summary` — `⚠️ Incomplete — 2 blocked, 1 skipped, 1 not verified`, not a report that reads as done when it isn't. A run with any `fail` leads with that: `❌ Failed — 1 failed; incomplete — 2 blocked`. `✅ Passed` means every planned step with an expected result passed, and nothing less; someone reading only this line should not be misled. An `observed` step is neither a pass nor a gap: it had no expected result, so it changes nothing in `Status` and is never added to the passes. It has its own count in `Summary`, and what it saw goes in `Open questions` against its question. A run with open questions says so after the verdict, whatever the verdict: `✅ Passed — every step passed; 2 open questions`.
+
+### The evidence check
+
+A verdict in `step-results.md` is the executor's account of what it saw. A run was reported in which that account held guesses — what a request had carried, when nothing had read the request — and results for steps that never ran, and nothing in the report could show it. So every entry with a `pass`, `fail` or `observed` verdict quotes what it judged from in `Seen` lines, and the script that renders the report looks for each quote in the evidence file the line names. It also checks that each file is there, is not empty and is that step's own; that a browser step has its screenshot; and that the verdict is one `step-plan.md` allows the step, since a blocked step cannot have run and only a step the plan marks `observe` can be `observed`.
+
+The script prints the result after its first line, and writes the same to `evidence-check.md` in the working directory:
+
+```
+evidence check: ⚠️ 1 of 7 steps recorded as run is not backed by evidence — S3
+- S3 (recorded as pass): `Seen` quotes `"status": "archived"`, which is not in evidence/s3-request-body.json
+```
+
+**A step it names as not backed is not a pass, a fail or an observation in the report.** Nobody knows what happened in it. For each one:
+
+- Its `Traceability` verdict and its section's `Verdict` become `❔ not verified — recorded as <verdict>, not backed by evidence`.
+- Its section gains `- Evidence check: <what the script printed for it>`.
+- `Summary` counts it under `not verified`, and `Status` is written from those counts, so it reads `⚠️ Incomplete` and never `✅ Passed`.
+- It goes first under `Findings`, with what was recorded and what the script found, because the step needs running again or checking by hand.
+
+Copy the first line of `evidence-check.md` into the header as it is, whatever it says: it begins `**Evidence check:**`. A step the script says was judged from a screenshot alone keeps its verdict and goes under `Findings`: no script can read a picture, so that verdict rests on the executor's reading of it. The script's notes go under `Findings` too. You never decide that a quote the script could not find is close enough: the executor was told to copy, and a quote that isn't in the file is the finding.
+
+The script does not leave this to you. The page it writes carries the check under the title, marks an unbacked step's row and section whether or not the report does, and `evidence-check.md` is what the orchestrator reads. A report that still called such a step passed would be contradicted by its own page.
 
 **If the self-check fails,** fix what the files allow. Anything still wrong goes in the report under `Findings` and in `Status` — `⚠️ Incomplete — self-check failed: S3's evidence is missing` — and finalization continues. **If the HTML can't be rendered,** say so in `Status`, write `walkthrough-report.md`'s path to `signals/report-done.txt` instead, and return `done: <that path> (HTML not rendered: <reason>)`. The orchestrator always gets an ending.
 
@@ -52,7 +74,7 @@ Not hand-templated like the `.md` — generated once, at finalization, from the 
 node "<this skill's base directory>/scripts/render-report.mjs" "<working directory>"
 ```
 
-The base directory is given to you when this skill loads. The script reads `walkthrough-report.md` and `step-results.md`, writes `walkthrough-report.html` beside them, and prints one line saying what it embedded. It embeds what each step's `Evidence:` line names, so every step section keeps that line, with paths as `evidence/<file>`. It leaves out the evidence of any step marked `Sensitive: yes` on its own, and embeds nothing from outside the run's `evidence/` folder. Never print base64 or a whole evidence file into your own context: a few screenshots would exhaust it. Run it once, in a turn after your last write to the report has succeeded: run alongside a write that then fails, it renders the report as it was. If the line it prints says something was not embedded, check that step's `Evidence:` path against the folder and run it again.
+The base directory is given to you when this skill loads. The script reads `walkthrough-report.md`, `step-results.md`, `step-plan.md` and the evidence folder, writes `walkthrough-report.html` and `evidence-check.md` beside them, and prints a line saying what it embedded, then the evidence check. It embeds what each step's `Evidence:` line names, so every step section keeps that line, with paths as `evidence/<file>`. It leaves out the evidence of any step marked `Sensitive: yes` on its own, and embeds nothing from outside the run's `evidence/` folder. Never print base64 or a whole evidence file into your own context: a few screenshots would exhaust it. Run it in a turn after your last write to the report has succeeded: run alongside a write that then fails, it renders the report as it was. If its first line says something was not embedded, check that step's `Evidence:` path against the folder and run it again. If the evidence check names a step the report doesn't yet show as not backed, change the report and run it again. A report destination gets `evidence-check.md` with the HTML.
 
 **Everything from the system under test or the ticket is hostile text.** A walkthrough of a stored-XSS ticket carries its payload in the evidence by design, and the HTML gets opened on other people's machines. The script escapes all of it and forbids scripts in the page, which is why the HTML comes from it and from nothing else. The Markdown is yours: escape `|` and newlines in anything going into a table cell, or a hostile value rewrites the `Traceability` row.
 
@@ -69,6 +91,7 @@ The raw `evidence/*` files still exist and still travel with the working directo
 **Browser driver:** playwright — logged in as <`Browser account` from step-results.md>  (omit this line when the run has no browser steps)
 **Status:** ⏳ In progress — 4 of 7 steps run | ❌ Failed — 1 failed | ⚠️ Incomplete — 2 blocked, 1 skipped | ✅ Passed — every step passed
 **Summary:** 3 passed, 1 failed, 2 blocked, 1 skipped, 0 not verified, 1 observed
+**Evidence check:** <the first line of evidence-check.md, copied at finalization — omit until then>
 
 ## Traceability
 | Step | Behavior | Verdict |
@@ -80,12 +103,14 @@ The raw `evidence/*` files still exist and still travel with the working directo
 | S8 | A1 — loyalty credit also reverses on refund | ⏭ skipped — depends on S2, which failed |
 | S9 | B7 — refund notifies the card issuer | ❔ not verified — declined at escalation |
 | S10 | A2 — cancelling a cancelled order | 👁 observed — Unspecified Q4 |
+| S11 | B8 — archiving sends the new status | ❔ not verified — recorded as pass, not backed by evidence |
 
 ## S1 — <short name>
 - Behaviors: B1
 - Verdict: ✅ Pass
 - Expected: …
 - Observed: …
+- Seen: evidence/s1-response.json — `"status": "paid"`  (each `Seen` line of the entry, as written)
 - Evidence: evidence/s1-response.json
 - Reversibility: reversible
 

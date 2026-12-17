@@ -1,0 +1,287 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {CHECK_FILE, checkEvidence, checkFile, parseSeen, planSteps, quoted, stepResults, verdictOf} from './check-evidence.mjs';
+import {renderPage, UNBACKED} from './render-report.mjs';
+
+const script = fileURLToPath(new URL('./render-report.mjs', import.meta.url));
+// A 1x1 PNG.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+
+function run(files = {}) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'check-')));
+  const dir = path.join(root, 'walkthrough-ABC-1');
+  fs.mkdirSync(path.join(dir, 'evidence'), {recursive: true});
+  for (const [name, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), {recursive: true});
+    fs.writeFileSync(path.join(dir, name), content);
+  }
+  return {root, dir, done: () => fs.rmSync(root, {recursive: true, force: true})};
+}
+
+const plan = (...steps) => `# Step Plan: t\n\n## Step detail\n${steps.map(([step, surface, status]) => `### ${step} — x\n- **Surface:** ${surface}\n- **Status:** ${status}\n`).join('\n')}`;
+const entry = (step, fields) => `## ${step} — x\n${Object.entries(fields).flatMap(([name, value]) => [value].flat().map(v => `- **${name}:** ${v}`)).join('\n')}\n`;
+// What the page of a small order app looks like to the accessibility tree, and the
+// body its Archive button really sent: the page says archived whatever it sent.
+const PAGE = '- region "Order status" [ref=e6]:\n  - status [ref=e7]: "Status: archived"\n  - button "Archive order" [active] [ref=e8]\n';
+const BODY = '{\n  "state": "archived",\n  "note": "from ui",\n  "session_token": "<masked>"\n}\n';
+
+test('a quote is found whatever the spacing and quoting, and not when it is not there', () => {
+  assert.ok(quoted('"state": "archived"', BODY));
+  assert.ok(quoted('{"state":"archived","note":"from ui"}', BODY));
+  assert.ok(quoted('state: archived', BODY));
+  assert.ok(quoted('state archived', BODY), 'the words, together and in order');
+  assert.ok(quoted('"state": "archived" … "session_token": "<masked>"', BODY), 'an ellipsis stands for anything');
+  assert.ok(quoted('status [ref=e7]: "Status: archived"', PAGE));
+  assert.ok(quoted('Status: archived', PAGE));
+  assert.ok(!quoted('"status": "archived"', BODY), 'the field the ticket asked for was never sent');
+  assert.ok(!quoted('"State": "archived"', BODY), 'letters keep their case');
+  assert.ok(!quoted('"note": "from ui" … "state": "archived"', BODY), 'parts are found in order');
+  assert.ok(!quoted('archived state', BODY));
+  assert.ok(!quoted('', BODY));
+  assert.ok(!quoted('…', BODY));
+  assert.ok(!quoted('"', BODY), 'a quote of nothing but marks matches nothing');
+});
+
+test('a Seen line gives a file and a quote, however it is punctuated', () => {
+  assert.deepEqual(parseSeen('evidence/s3-page.yml — `status [ref=e7]: "Status: archived"`'), {file: 'evidence/s3-page.yml', quote: 'status [ref=e7]: "Status: archived"'});
+  assert.deepEqual(parseSeen('`evidence/s3-body.json` - `"a": 1`'), {file: 'evidence/s3-body.json', quote: '"a": 1'});
+  assert.deepEqual(parseSeen('evidence/s3-body.json: "a": 1'), {file: 'evidence/s3-body.json', quote: 'a": 1'});
+  assert.deepEqual(parseSeen('evidence/s3-body.json — a code span with `a ` in it`'), {file: 'evidence/s3-body.json', quote: 'a ` in it'});
+  assert.deepEqual(parseSeen('the page said it was saved'), {file: null, quote: ''});
+  assert.equal(parseSeen('evidence/s3-shot.png — the Save button is grey').file, 'evidence/s3-shot.png');
+});
+
+test('verdicts and plans are read as the templates write them', () => {
+  assert.equal(verdictOf('pass'), 'pass');
+  assert.equal(verdictOf('✅ Passed'), 'pass');
+  assert.equal(verdictOf('not verified — recorded as pass'), 'not verified');
+  assert.equal(verdictOf('fail — expected a pass'), 'fail');
+  assert.equal(verdictOf('observed'), 'observed');
+  assert.equal(verdictOf(''), '');
+  const results = stepResults(`# Step Results: t\n\n${entry('S2', {Verdict: 'pending', 'Action sent': 'DELETE /orders/1'})}\n${entry('S2', {Verdict: 'pass', Evidence: 'evidence/s2-response.json, evidence/s2-status.txt', Seen: ['evidence/s2-response.json — `"ok": true`', 'evidence/s2-status.txt — `HTTP 200`']})}`);
+  assert.equal(results.get('S2').verdict, 'pass', 'the last entry for a step is its result');
+  assert.deepEqual(results.get('S2').evidence, ['evidence/s2-response.json', 'evidence/s2-status.txt']);
+  assert.equal(results.get('S2').seen.length, 2);
+  const plain = stepResults('## S1 — x\n- Verdict: fail\n- Evidence: evidence/s1-a.txt\n- Seen: evidence/s1-a.txt — `x`\n- Observed: it said: no\n');
+  assert.deepEqual([plain.get('S1').verdict, plain.get('S1').seen.length], ['fail', 1], 'bold is optional');
+  const steps = planSteps(`## Traceability\n| Step | Behaviors | Action | Surface | Reversibility | Status |\n|---|---|---|---|---|---|\n| S1 | B1 | … | api | reversible | ready |\n| S4 | B6 | — | — | — | blocked — Unspecified Q2 |\n| S6 | A2 | … | api | reversible | observe — Unspecified Q3 |\n\n## Step detail\n### S1 — x\n- **Surface:** browser\n- **Status:** ready\n`);
+  assert.deepEqual(steps.get('S1'), {surface: 'browser', status: 'ready'}, 'the detail section is read before the table');
+  assert.deepEqual(steps.get('S4'), {surface: '', status: 'blocked'});
+  assert.deepEqual(steps.get('S6'), {surface: 'api', status: 'observe'});
+});
+
+// The two failures a user reported, rebuilt from the description of them: the run's own files were not available.
+test('as reported: what a request carried was recorded without the request being read', () => {
+  // The page said the order was archived, and the entry said the request carried
+  // `status`. Only a screenshot and the page were saved, and neither holds a request.
+  const {dir, done} = run({
+    'step-plan.md': plan(['S3', 'browser', 'ready']),
+    'step-results.md': entry('S3', {
+      Verdict: 'pass', Evidence: 'evidence/s3-archive.png, evidence/s3-page.yml',
+      Observed: 'The PATCH request body contained status: "archived" and the page shows Status: archived',
+      Seen: ['evidence/s3-page.yml — `status [ref=e7]: "Status: archived"`', 'evidence/s3-page.yml — `"status": "archived"`'],
+    }),
+    'evidence/s3-archive.png': PNG,
+    'evidence/s3-page.yml': PAGE,
+  });
+  const check = checkEvidence(dir);
+  assert.equal(check.counts.unbacked, 1);
+  assert.match(check.summary, /^⚠️ 1 of 1 steps recorded as run is not backed by evidence — S3$/);
+  assert.deepEqual(check.lines, ['S3 (recorded as pass): `Seen` quotes `"status": "archived"`, which is not in evidence/s3-page.yml']);
+  done();
+});
+
+test('the same step with the request read is backed, and shows what was really sent', () => {
+  const files = {
+    'step-plan.md': plan(['S3', 'browser', 'ready']),
+    'evidence/s3-archive.png': PNG,
+    'evidence/s3-page.yml': PAGE,
+    'evidence/s3-request-body.json': BODY,
+  };
+  const fields = {Verdict: 'fail', Evidence: 'evidence/s3-archive.png, evidence/s3-page.yml, evidence/s3-request-body.json'};
+  const read = run({...files, 'step-results.md': entry('S3', {...fields, Seen: ['evidence/s3-page.yml — `status [ref=e7]: "Status: archived"`', 'evidence/s3-request-body.json — `"state": "archived"`']})});
+  const check = checkEvidence(read.dir);
+  assert.equal(check.counts.unbacked, 0);
+  assert.equal(check.summary, '✅ the 1 step recorded as run quotes its own evidence');
+  assert.deepEqual(check.lines, []);
+  read.done();
+  // Quoting the field that should have been sent does not get past the file that holds what was.
+  const guessed = run({...files, 'step-results.md': entry('S3', {...fields, Verdict: 'pass', Seen: 'evidence/s3-request-body.json — `"status": "archived"`'})});
+  assert.equal(checkEvidence(guessed.dir).counts.unbacked, 1);
+  guessed.done();
+});
+
+test('as reported: a step that never ran cannot be recorded as observed', () => {
+  const {dir, done} = run({
+    'step-plan.md': plan(['S1', 'api', 'ready'], ['S2', 'api', 'observe — Unspecified Q1'], ['S3', 'api', 'observe — Unspecified Q2'], ['S4', 'browser', 'blocked — no browser driver'], ['S5', 'api', 'ready'], ['S6', 'api', 'ready']),
+    'step-results.md': [
+      entry('S1', {Verdict: 'pass', Evidence: 'evidence/s1-response.json', Seen: 'evidence/s1-response.json — `"http_status": 200`'}),
+      // Nothing was sent: no file, and so nothing to quote.
+      entry('S2', {Verdict: 'observed', Evidence: 'none — not captured', Observed: 'The API most likely answers 200'}),
+      // A file that was never written.
+      entry('S3', {Verdict: 'observed', Evidence: 'evidence/s3-response.json', Seen: 'evidence/s3-response.json — `"http_status": 200`'}),
+      // A blocked step, given a result.
+      entry('S4', {Verdict: 'observed', Evidence: 'evidence/s1-response.json', Seen: 'evidence/s1-response.json — `"http_status": 200`'}),
+      // An earlier step's reading, offered as this one's.
+      entry('S5', {Verdict: 'pass', Evidence: 'evidence/s1-response.json', Seen: 'evidence/s1-response.json — `"http_status": 200`'}),
+      // A step with an expected result, left unjudged.
+      entry('S6', {Verdict: 'observed', Evidence: 'evidence/s6-response.json', Seen: 'evidence/s6-response.json — `"http_status": 404`'}),
+    ].join('\n'),
+    'evidence/s1-response.json': '{\n  "ok": true\n}\n{\n  "http_status": 200\n}\n',
+    'evidence/s6-response.json': '{\n  "http_status": 404\n}\n',
+  });
+  const check = checkEvidence(dir);
+  assert.deepEqual([...check.unbacked.keys()], ['S2', 'S3', 'S4', 'S5', 'S6']);
+  const problems = step => check.unbacked.get(step).problems.join(' | ');
+  assert.match(problems('S2'), /names no evidence file/);
+  assert.match(problems('S2'), /has no `Seen` line/);
+  assert.match(problems('S3'), /evidence\/s3-response\.json is not in the run's evidence folder/);
+  assert.match(problems('S4'), /marks it blocked, and a blocked step is not run/);
+  assert.match(problems('S5'), /has no evidence of its own: evidence\/s1-response\.json is S1's/);
+  assert.match(problems('S5'), /`Seen` cites evidence\/s1-response\.json, which is S1's evidence/);
+  assert.match(problems('S6'), /gives it an expected result, so it is judged pass or fail/);
+  assert.match(check.summary, /5 of 6 steps recorded as run are not backed by evidence — S2, S3, S4, S5, S6/);
+  done();
+});
+
+test('a step that was not run needs no evidence, and a plan step with no entry is named', () => {
+  const {dir, done} = run({
+    'step-plan.md': plan(['S1', 'api', 'ready'], ['S2', 'api', 'ready'], ['S3', 'browser', 'blocked — Unspecified Q2'], ['S4', 'api', 'ready'], ['S5', 'api', 'ready']),
+    'step-results.md': [
+      entry('S1', {Verdict: 'not verified', Reason: 'not observed — the request list was empty after the page reloaded', Evidence: 'none'}),
+      entry('S2', {Verdict: 'skipped', Reason: 'depends on S1', Evidence: 'none — not executed'}),
+      entry('S3', {Verdict: 'blocked', Reason: 'Unspecified Q2 unresolved', Evidence: 'none — not executed'}),
+      entry('S4', {Verdict: 'pending', 'Action sent': 'DELETE /orders/1'}),
+    ].join('\n'),
+  });
+  const check = checkEvidence(dir);
+  assert.equal(check.counts.judged, 0);
+  assert.equal(check.summary, 'no step is recorded as run, so there was nothing to check');
+  assert.deepEqual(check.lines, ['no entry in step-results.md for S5']);
+  done();
+  const none = run({});
+  assert.equal(checkEvidence(none.dir).summary, 'there is no step-results.md, so nothing was checked');
+  none.done();
+});
+
+test('a verdict the plan cannot give is not backed, whatever the evidence', () => {
+  const {dir, done} = run({
+    'step-plan.md': plan(['S1', 'api', 'observe — Unspecified Q1'], ['S2', 'api', 'ready']),
+    'step-results.md': [
+      entry('S1', {Verdict: 'pass', Evidence: 'evidence/s1-response.json', Seen: 'evidence/s1-response.json — `"ok": true`'}),
+      entry('S2', {Verdict: 'pass', Evidence: 'evidence/s2-response.json', Seen: 'evidence/s2-response.json — `"ok": true`'}),
+      entry('S9', {Verdict: 'pass', Evidence: 'evidence/s9-response.json', Seen: 'evidence/s9-response.json — `"ok": true`'}),
+    ].join('\n'),
+    'evidence/s1-response.json': '{"ok": true}', 'evidence/s2-response.json': '{"ok": true, "n": 2}', 'evidence/s9-response.json': '{"ok": true, "n": 9}',
+  });
+  const check = checkEvidence(dir);
+  assert.deepEqual([...check.unbacked.keys()], ['S1', 'S9']);
+  assert.match(check.unbacked.get('S1').problems[0], /states no expected result for it, so it cannot pass/);
+  assert.match(check.unbacked.get('S9').problems[0], /step-plan\.md has no such step/);
+  done();
+});
+
+test('evidence has to be there, be the step\'s own, and for a browser step include a screenshot', () => {
+  const {root, dir, done} = run({
+    'step-plan.md': plan(['S1', 'browser', 'ready'], ['S2', 'browser', 'ready'], ['S3', 'api', 'ready'], ['S4', 'api', 'ready'], ['S5', 'api', 'ready'], ['S6', 'browser', 'ready']),
+    'step-results.md': [
+      entry('S1', {Verdict: 'pass', Evidence: 'evidence/s1-page.yml', Seen: 'evidence/s1-page.yml — `Status: archived`'}),
+      entry('S2', {Verdict: 'pass', Evidence: 'evidence/s2-shot.png', Seen: 'evidence/s2-shot.png — the Archive button is grey'}),
+      entry('S3', {Verdict: 'pass', Evidence: 'evidence/s3-response.json', Seen: 'evidence/s3-response.json — `HTTP 404`'}),
+      entry('S4', {Verdict: 'pass', Evidence: 'evidence/../../outside.txt', Seen: 'evidence/../../outside.txt — `secret`'}),
+      entry('S5', {Verdict: 'pass', Evidence: 'evidence/s5-response.json, evidence/s5-status.txt', Seen: 'evidence/s5-status.txt — `HTTP 404`'}),
+      entry('S6', {Verdict: 'pass', Evidence: 'evidence/s6-shot.png, evidence/s6-page.yml', Seen: ['evidence/s6-page.yml — `Status: archived`', 'evidence/s6-shot.png — the badge is green']}),
+    ].join('\n'),
+    'evidence/s1-page.yml': PAGE, 'evidence/s2-shot.png': PNG, 'evidence/s3-response.json': '', 'evidence/s5-response.json': '', 'evidence/s5-status.txt': 'HTTP 404 text/html\n',
+    'evidence/s6-shot.png': PNG, 'evidence/s6-page.yml': PAGE,
+  });
+  fs.writeFileSync(path.join(root, 'outside.txt'), 'secret');
+  const check = checkEvidence(dir);
+  assert.deepEqual([...check.unbacked.keys()], ['S1', 'S3', 'S4']);
+  assert.deepEqual(check.unbacked.get('S1').problems, ['it is a browser step with no screenshot of its own']);
+  assert.match(check.unbacked.get('S3').problems.join(' | '), /no evidence of its own: evidence\/s3-response\.json is empty/);
+  assert.ok(check.unbacked.get('S4').problems.every(problem => /not in the run's evidence folder/.test(problem)), 'a path that climbs out names nothing');
+  // An empty body beside a status that was saved is a note, not a gap.
+  assert.ok(check.lines.includes('S5, a note: evidence/s5-response.json is empty'));
+  // Judged from the picture alone: said, and not counted as unbacked.
+  assert.match(check.summary, /3 of 6 steps recorded as run are not backed by evidence — S1, S3, S4; 1 judged from a screenshot alone — S2$/);
+  // The same screenshot twice is said too: nothing changed, or nothing was run.
+  assert.ok(check.lines.some(line => /^S6, a note: evidence\/s6-shot\.png is byte for byte the same as evidence\/s2-shot\.png, S2's evidence$/.test(line)));
+  done();
+});
+
+test('a run on claude-in-chrome says its page text is a copy', () => {
+  const files = {
+    'step-results.md': entry('S1', {Verdict: 'pass', Evidence: 'evidence/s1-shot.png, evidence/s1-page.txt', Seen: 'evidence/s1-page.txt — `Status: archived`'}),
+    'evidence/s1-shot.png': PNG, 'evidence/s1-page.txt': 'Status: archived\n',
+  };
+  const chrome = run({...files, 'intake.md': '# Intake: t\n\n**Browser driver:** claude-in-chrome\n'});
+  assert.deepEqual([checkEvidence(chrome.dir).counts.unbacked, checkEvidence(chrome.dir).lines.length], [0, 1]);
+  assert.match(checkEvidence(chrome.dir).lines[0], /^a note: this run used claude-in-chrome/);
+  chrome.done();
+  const playwright = run({...files, 'intake.md': '# Intake: t\n\n**Browser driver:** playwright\n'});
+  assert.deepEqual(checkEvidence(playwright.dir).lines, []);
+  playwright.done();
+});
+
+test('without a plan the evidence is still checked', () => {
+  const {dir, done} = run({
+    'step-results.md': entry('S1', {Verdict: 'observed', Evidence: 'evidence/s1-output.txt', Seen: 'evidence/s1-output.txt — `2 invites`'}),
+    'evidence/s1-output.txt': 'alice@example.com\nbob@example.com\n2 invites\n',
+  });
+  assert.equal(checkEvidence(dir).counts.unbacked, 0);
+  done();
+});
+
+test('the page shows the check itself, whatever the report says of the step', () => {
+  const payload = '<script>alert(1)</script>';
+  const {dir, done} = run({
+    'step-plan.md': plan(['S1', 'api', 'ready'], ['S2', 'api', 'ready']),
+    'step-results.md': [
+      entry('S1', {Verdict: 'pass', Evidence: 'evidence/s1-response.json', Seen: 'evidence/s1-response.json — `"ok": true`'}),
+      entry('S2', {Verdict: 'pass', Evidence: 'evidence/s2-response.json', Seen: `evidence/s2-response.json — \`${payload}\``}),
+    ].join('\n'),
+    'evidence/s1-response.json': '{"ok": true}', 'evidence/s2-response.json': '{"ok": false}',
+  });
+  // A report that calls both steps passed.
+  const markdown = '# Walkthrough Report: t\n\n**Status:** ✅ Passed — every step passed\n\n## Traceability\n| Step | Behavior | Verdict |\n|---|---|---|\n| S1 | B1 | ✅ Pass |\n| S2 | B2 | ✅ Pass |\n\n## S1 — one\n- Verdict: ✅ Pass\n- Evidence: evidence/s1-response.json\n\n## S2 — two\n- Verdict: ✅ Pass\n- Evidence: evidence/s2-response.json\n';
+  const {page} = renderPage(markdown, dir, '', checkEvidence(dir));
+  assert.ok(!/<script/i.test(page), 'a quote is text from the system under test');
+  assert.match(page, /<\/h1>\n<div class="check bad"><p><strong>Evidence check:<\/strong> ⚠️ 1 of 2 steps recorded as run is not backed by evidence — S2<\/p>/);
+  assert.match(page, new RegExp(`<td class="open">✅ Pass — ${UNBACKED}</td>`), 'the row the report called a pass');
+  assert.match(page, /<td class="pass">✅ Pass<\/td>/, 'the backed step is left as the report has it');
+  assert.match(page, /<h2 id="s2">S2 — two<\/h2>\n<p class="unbacked">Evidence check: recorded as pass, not backed by evidence — /);
+  assert.ok(!/<h2 id="s1">S1 — one<\/h2>\n<p class="unbacked">/.test(page));
+  // A report that already says so is not marked twice.
+  const told = renderPage(markdown.replace('| S2 | B2 | ✅ Pass |', '| S2 | B2 | ❔ not verified — recorded as pass, not backed by evidence |'), dir, '', checkEvidence(dir)).page;
+  assert.equal(told.split(UNBACKED).length, 1);
+  assert.match(told, /<td class="open">❔ not verified — recorded as pass, not backed by evidence<\/td>/);
+  // Without a check the page is what it was.
+  assert.ok(!renderPage(markdown, dir).page.includes('Evidence check'));
+  done();
+});
+
+test('the script prints the check and leaves it in a file whose first line is the result', () => {
+  const {dir, done} = run({
+    'walkthrough-report.md': '# Walkthrough Report: t\n\n## S1 — one\n- Evidence: evidence/s1-response.json\n',
+    'step-plan.md': plan(['S1', 'api', 'ready']),
+    'step-results.md': entry('S1', {Verdict: 'pass', Evidence: 'evidence/s1-response.json', Observed: 'the body carried status'}),
+    'evidence/s1-response.json': '{"ok": true}',
+  });
+  const result = spawnSync(process.execPath, [script, dir], {encoding: 'utf8'});
+  assert.equal(result.status, 0, result.stderr);
+  const printed = result.stdout.trim().split('\n');
+  assert.match(printed[0], /walkthrough-report\.html: 0 screenshots and 1 text files embedded, 0 withheld, 0 not embedded$/);
+  assert.equal(printed[1], 'evidence check: ⚠️ 1 of 1 steps recorded as run is not backed by evidence — S1');
+  assert.equal(printed[2], '- S1 (recorded as pass): it has no `Seen` line, so nothing ties what it says it observed to its evidence');
+  const file = fs.readFileSync(path.join(dir, CHECK_FILE), 'utf8');
+  assert.equal(file.split('\n')[0], '**Evidence check:** ⚠️ 1 of 1 steps recorded as run is not backed by evidence — S1');
+  assert.equal(file, checkFile(checkEvidence(dir)));
+  assert.match(fs.readFileSync(path.join(dir, 'walkthrough-report.html'), 'utf8'), /<div class="check bad">/);
+  done();
+});

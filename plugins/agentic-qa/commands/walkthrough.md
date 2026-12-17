@@ -30,6 +30,7 @@ Every phase hands off through files in a working directory **new to this run**: 
 | `evidence/*` | `step-executor` | A screenshot, response body, or command output per step |
 | `walkthrough-report.md` | `qa-reporter` | The live, incrementally-built report |
 | `walkthrough-report.html` | `qa-reporter` | The rendered, self-contained deliverable — generated once, at finalization |
+| `evidence-check.md` | the render script | Whether what each step's entry quotes is in its evidence. Its first line is the result |
 | `signals/report-done.txt` | `qa-reporter` | The path to the finished report, written last — the signal Phase 5 waits on |
 
 Pass **absolute paths** to every spawned agent — they cannot see your conversation. Tell the user where the directory is **when you create it**, not only when the run finishes: if the session dies, that path is what a rerun needs in order to know what was already sent. If they say an earlier run of this ticket was interrupted, ask for its directory (see `agentic-qa:agentic-qa`'s Intake). Tell them where the report landed if a report destination was configured.
@@ -147,7 +148,7 @@ Any other ending — a context limit, a crash, a result that is neither of those
 
 ## Phase 5 — Wrap-up
 
-Once `signals/report-done.txt` exists, or the report failed to finalize, delete `runtime-secrets/` from the working directory. Then tell the user: the report's `Status` and `Summary`, where the working directory is, where the report destination copy landed if one was configured, and the `walkthrough-report.html` path — that's the deliverable, open it directly.
+Once `signals/report-done.txt` exists, or the report failed to finalize, delete `runtime-secrets/` from the working directory. Then tell the user: the report's `Status` and `Summary`, the first line of `evidence-check.md` as written — it is the render script's check that what each step recorded as seen is in its evidence, and if it names steps as not backed, say which and that their verdicts are not known — where the working directory is, where the report destination copy landed if one was configured, and the `walkthrough-report.html` path — that's the deliverable, open it directly.
 
 ---
 
