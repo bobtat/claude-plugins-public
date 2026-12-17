@@ -1,7 +1,7 @@
 ---
 description: Walk through a finished feature or fix — a ticket and its merged PR — against a live browser, API, and CLI, with a human decision before anything irreversible runs
 argument-hint: <ticket key/URL> <PR number/URL> | <PR number/URL> | <ticket key/URL>
-allowed-tools: Agent, AskUserQuestion, Read, Write, Edit, Grep, Glob, Bash, SendMessage, Skill, ToolSearch, WebFetch, mcp__claude-in-chrome__tabs_context_mcp
+allowed-tools: Agent, AskUserQuestion, Read, Write, Edit, Grep, Glob, Bash, SendMessage, Skill, ToolSearch, WebFetch
 ---
 
 ## Context
@@ -27,10 +27,12 @@ Every phase hands off through files in a working directory **new to this run**: 
 | `behavior-spec.md` | `behavior-extractor` | The behavior spec, plus its own `Critique Exchange` log with the Coverage Critic |
 | `step-plan.md` | `step-planner` | The step plan, plus its own `Critique Exchange` log with the plan critic |
 | `step-results.md` | `step-executor` | One append-only entry per executed step |
-| `evidence/*` | `step-executor` | A screenshot, response body, or command output per step |
+| `evidence/*` | `step-executor`'s tools | What each step judged from, as the tool that read it saved it: a region of the page and a screenshot, a request's body, a response, a command's output |
+| `browser-actions.md` | the verifier's script | The Playwright server's own record of every call it ran for this run, in order |
+| `verification.md` | `step-verifier` | For each step, whether what the executor recorded is confirmed, and why not |
 | `walkthrough-report.md` | `qa-reporter` | The live, incrementally-built report |
 | `walkthrough-report.html` | `qa-reporter` | The rendered, self-contained deliverable — generated once, at finalization |
-| `evidence-check.md` | the render script | Whether what each step's entry quotes is in its evidence. Its first line is the result |
+| `evidence-check.md` | the verifier's script, then the render script | Whether what each step's entry quotes is in its evidence, and what the verifier found. Its first two lines are the result |
 | `signals/report-done.txt` | `qa-reporter` | The path to the finished report, written last — the signal Phase 5 waits on |
 
 Pass **absolute paths** to every spawned agent — they cannot see your conversation. Tell the user where the directory is **when you create it**, not only when the run finishes: if the session dies, that path is what a rerun needs in order to know what was already sent. If they say an earlier run of this ticket was interrupted, ask for its directory (see `agentic-qa:agentic-qa`'s Intake). Tell them where the report landed if a report destination was configured.
@@ -50,12 +52,11 @@ Resolve `$ARGUMENTS`, and apply the resolution table and the validity gates, fro
 Determine the **browser driver** before writing `intake.md`, and do not defer it to Execute Steps:
 
 1. **`playwright`**, which this plugin ships configured. It runs an isolated browser, so a hostile page or a mistaken step can reach only what that browser holds. Its server can still be starting when the session begins, and its tools may be deferred — listed by name only — so if none appear, search for `playwright` with `ToolSearch` before concluding it is absent.
-2. **`claude-in-chrome`**, only if the person chooses it, after being told what it means: the run acts as whoever is logged in to their own Chrome, next to every other site they're signed in to. Offer it if Playwright is absent, or if they ask. It also needs a browser **connected**, which its tools being present doesn't show: the server registers them whether or not an extension is attached, so call `tabs_context_mcp`, where an error means none is connected.
-3. Otherwise **`none`**.
+2. Otherwise **`none`**.
 
-Record the answer, including `none`. A driver chosen here can still fail when it first reaches for a browser binary; that is an environment failure for backoff to handle, not something this check can predict.
+It is the only driver. A browser step is confirmed from what Playwright saves and from its record of the calls it ran, and no other browser tool this session may hold leaves either, so none is offered in its place. Record the answer, including `none`. A driver chosen here can still fail when it first reaches for a browser binary; that is an environment failure for backoff to handle, not something this check can predict.
 
-Ask what's needed to reach the system: base URL, environment (local/staging), a test account and a **reference** to its credentials (`env:NAME`, or `file:/absolute/path` outside the repository — ask for where the value is, and if the person starts to paste it, tell them transcripts are saved to disk), with `playwright` optionally a saved browser session (the path to a storage state file from an earlier login, such as one the executor offered to save, checked with `test -f` before you record it: Playwright's browser starts logged out in every run, so without one the first browser step stops for a live login), whether it's sandboxed or shared (default shared/unknown if unanswered), optionally any docs/wiki links (skippable, and note if a given link is unreachable rather than treating that the same as none given), and optionally a report destination — a shared drive or folder path. Offer to save the environment answers and report destination to `.claude/agentic-qa.local.md` for next time, as YAML frontmatter alongside the allowlist:
+Ask what's needed to reach the system: base URL, environment (local/staging), a test account and a **reference** to its credentials (`env:NAME`, or `file:/absolute/path` outside the repository — ask for where the value is, and if the person starts to paste it, tell them transcripts are saved to disk), optionally a saved browser session (the path to a storage state file from an earlier login, such as one the executor offered to save, checked with `test -f` before you record it: Playwright's browser starts logged out in every run, so without one the first browser step stops for a live login), whether it's sandboxed or shared (default shared/unknown if unanswered), optionally any docs/wiki links (skippable, and note if a given link is unreachable rather than treating that the same as none given), and optionally a report destination — a shared drive or folder path. Offer to save the environment answers and report destination to `.claude/agentic-qa.local.md` for next time, as YAML frontmatter alongside the allowlist:
 
 ```markdown
 ---
@@ -94,7 +95,7 @@ Write `intake.md`, following this template exactly:
 **Test account:** qa-test-1
 **Credentials:** env:QA_API_TOKEN | file:/absolute/path | none (a reference only — never the value)
 **Isolation:** sandboxed — no real outbound side effects | shared/unknown (default)
-**Browser driver:** claude-in-chrome | playwright | none — browser steps will be planned but marked blocked
+**Browser driver:** playwright | none — browser steps will be planned but marked blocked
 **Browser session:** <path to a storage state file, as given> | none — the first browser step stops for a live login
 **Report destination:** <configured path>/<this run's directory name> | none (default — working directory only)
 **Earlier run:** none | <directory> — irreversible actions already sent: <list>
@@ -133,22 +134,22 @@ Fold the remaining answers back into `step-plan.md` before moving on — a struc
 
 ## Phase 4 — Execute Steps & Write Report
 
-Don't load `agentic-qa:step-execution` or `agentic-qa:qa-reporting` here. They are the executor's and the reporter's procedures, each agent loads its own, and everything this phase asks of you is below. Loaded here they add well over 10,000 tokens that this session then carries on every call until it ends.
+Don't load `agentic-qa:step-execution`, `agentic-qa:step-verification` or `agentic-qa:qa-reporting` here. They are the executor's, the verifier's and the reporter's procedures, each agent loads its own, and everything this phase asks of you is below. Loaded here they add well over 10,000 tokens that this session then carries on every call until it ends.
 
 Spawn `agentic-qa:qa-reporter` **first**, telling it `live updates: on`: a person is at this session, so the report is kept current after every step. It writes the report skeleton before a single step runs, and returns. Keep its agent ID. Then spawn `agentic-qa:step-executor`, passing that ID in its prompt — the executor nudges the reporter after every step but the last, and only an ID is an address `SendMessage` accepts.
 
 The executor returns one of two results:
 
 - **`ESCALATION: …`** — something needs a human: an unauthorized irreversible step, an unauthenticated browser session, an exhausted backoff retry, an irreversible step whose outcome is unknown. Resume the reporter with `paused: <reason>` so the report shows it, and relay the question into a live `AskUserQuestion` immediately, offering to proceed, decline the step, or stop the run; a person is already here. Then resume the reporter with `resumed`, and the executor by its ID with the answer. It continues from the step it stopped on. This is the same mechanism an agent-invoked run uses unattended, just answered faster.
-- **`COMPLETE`** — every step has a verdict. Send the reporter `final`, then wait for `signals/report-done.txt` with a foreground Bash call, 300000 ms timeout: `until [ -f <path> ]; do sleep 2; done`. The file is the signal, not the notice: `final` can land inside a turn a nudge already began, and that turn's notice may say nothing about it. If the wait times out, send `final` again — it is safe to repeat — up to two more times. After that the report did not finalize: tell the user, and give them `walkthrough-report.md`, which is current up to the last update.
+- **`COMPLETE`** — every step has a verdict, and each verdict is so far only the executor's account. **Have the run verified before the report is finished.** Spawn `agentic-qa:step-verifier` with the working directory's absolute path and nothing else. It reads the finished run from its files, holds each entry against the evidence the tools saved and the browser's own record of its calls, writes `verification.md`, and returns `VERIFIED: …`. It runs once: nothing it finds goes back to the executor, and a step it does not confirm is reported as not verified. If it returns anything else, or fails, don't spawn another: the report will say the verification was not done. Then send the reporter `final`, and wait for `signals/report-done.txt` with a foreground Bash call, 300000 ms timeout: `until [ -f <path> ]; do sleep 2; done`. The file is the signal, not the notice: `final` can land inside a turn a nudge already began, and that turn's notice may say nothing about it. If the wait times out, send `final` again — it is safe to repeat — up to two more times. After that the report did not finalize: tell the user, and give them `walkthrough-report.md`, which is current up to the last update.
 
 The reporter's other completion notices carry nothing you need; ignore them.
 
-Any other ending — a context limit, a crash, a result that is neither of those — is an **abnormal end**. Resume the executor by its ID once, asking only which of the two it is. If that doesn't produce one, send the reporter `final: run ended abnormally — <reason>`. Never spawn a new executor to carry on: a new one would have no memory of what the old one sent. The user still gets a report, marked incomplete.
+Any other ending — a context limit, a crash, a result that is neither of those — is an **abnormal end**. Resume the executor by its ID once, asking only which of the two it is. If that doesn't produce one, spawn `agentic-qa:step-verifier` as above if `step-results.md` exists, since what did run is still worth checking, then send the reporter `final: run ended abnormally — <reason>`. Never spawn a new executor to carry on: a new one would have no memory of what the old one sent. The user still gets a report, marked incomplete.
 
 ## Phase 5 — Wrap-up
 
-Once `signals/report-done.txt` exists, or the report failed to finalize, delete `runtime-secrets/` from the working directory. Then tell the user: the report's `Status` and `Summary`, the first line of `evidence-check.md` as written — it is the render script's check that what each step recorded as seen is in its evidence, and if it names steps as not backed, say which and that their verdicts are not known — where the working directory is, where the report destination copy landed if one was configured, and the `walkthrough-report.html` path — that's the deliverable, open it directly.
+Once `signals/report-done.txt` exists, or the report failed to finalize, delete `runtime-secrets/` from the working directory. Then tell the user: the report's `Status` and `Summary`, the first two lines of `evidence-check.md` as written — the script's check that what each step recorded as seen is in its evidence, and the verifier's finding on whether each step was run and its evidence supports its verdict; if either names steps, say which and that their verdicts are not known — where the working directory is, where the report destination copy landed if one was configured, and the `walkthrough-report.html` path — that's the deliverable, open it directly.
 
 ---
 
