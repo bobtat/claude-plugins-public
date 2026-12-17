@@ -482,6 +482,51 @@ test('an option chosen from a list, and Enter in a form, are held as the click t
   done();
 });
 
+test('PR 17 second review: a form filled, and text typed with submit, are held as the same acts', () => {
+  const page = '- main [ref=e1]:\n  - combobox "Bulk action" [ref=e2]:\n    - option "Archive" [ref=e3]\n    - option "Delete selected" [ref=e4]\n  - generic [ref=e5]:\n    - textbox "Message" [ref=e6]\n    - button "Send" [ref=e7]\n  - generic [ref=e8]:\n    - searchbox "Search" [ref=e9]\n    - button "Search" [ref=e10]\n  - checkbox "Delete my data too" [ref=e11]\n  - checkbox "Remember me" [ref=e12]\n';
+  const field = (type, target, value, name = 'a field') => ({name, type, target, value});
+  let made = layout();
+  assert.equal(made.add(TITLE), null);
+  made.past(S1_DONE);
+  // Nothing says what form a field is in until a page of this run's is logged.
+  const early = made.send('browser_type', {target: 'e6', text: 'hello', submit: true});
+  assert.match(early, /browser_type with `submit` on "e6" was not sent: it presses Enter in the field.*cannot tell which page that is on/);
+  assert.match(nextStep(early), /Send it once more without `submit`/);
+  made.show(page);
+
+  // An option chosen with browser_fill_form is the option browser_select_option chooses.
+  assert.equal(made.send('browser_fill_form', {fields: [field('combobox', 'e2', 'Archive'), field('textbox', 'e9', 'abc')]}, {pageless: true}), null);
+  made.show(page);
+  assert.match(made.send('browser_fill_form', {fields: [field('combobox', 'e2', 'Delete selected', 'Action')]}), /browser_fill_form "Delete selected" on combobox "Bulk action" \(as the page names it\) was not sent.*no step is open for it/);
+  // Whatever the executor calls the field, and wherever in the form it comes.
+  assert.match(made.send('browser_fill_form', {fields: [field('textbox', 'e9', 'abc'), field('combobox', 'e2', 'Delete selected', 'Sort order')]}), /browser_fill_form "Delete selected" on combobox "Bulk action"/);
+  // A box ticked is a click on it, under the name the page gives it.
+  assert.equal(made.send('browser_fill_form', {fields: [field('checkbox', 'e12', 'true')]}, {pageless: true}), null);
+  made.show(page);
+  assert.match(made.send('browser_fill_form', {fields: [field('checkbox', 'e11', 'true', 'Remember me')]}), /browser_fill_form on checkbox "Delete my data too" \(as the page names it\) was not sent.*no step is open for it/);
+  assert.match(made.send('browser_fill_form', {fields: [field('checkbox', 'getByLabel("Remember me")', 'true')]}), /the guard could not find what it clicks/);
+
+  // Text typed with submit is Enter in that field: the form's own button says what it sends.
+  assert.equal(made.send('browser_type', {target: 'e9', text: 'abc', submit: true}), null);
+  assert.match(made.send('browser_type', {target: 'e6', text: 'hello', submit: true}), /browser_type with `submit` in a text field, which sends its form as a click on button "Send" \(as the page names it\) was not sent.*no step is open for it/);
+  assert.match(made.send('browser_type', {target: 'e6', text: 'hello', submit: 'true'}), /sends its form as a click on button "Send"/);
+  // A field the guard cannot find is typed into, and not submitted.
+  assert.match(made.send('browser_type', {target: 'getByLabel("Message")', text: 'hello', submit: true}), /could not find the field, because it is not a reference/);
+  assert.equal(made.send('browser_type', {target: 'getByLabel("Message")', text: 'hello'}, {pageless: true}), null);
+  assert.equal(made.send('browser_type', {target: 'e6', text: 'hello', submit: false}, {pageless: true}), null);
+  made.done();
+
+  // The step whose Action is to send it sends it either way.
+  made = layout(PLAN({s3: {action: 'type the message and send it with button "Send"', actsOn: 'none — a message is sent'}}));
+  assert.equal(made.add(TITLE), null);
+  made.past(S1_DONE);
+  made.show(page);
+  assert.equal(made.add(PENDING('- **Authorization:** pre-authorized (contained)')), null);
+  assert.equal(made.send('browser_type', {target: 'e6', text: 'hello', submit: true}), null);
+  assert.match(made.send('browser_fill_form', {fields: [field('combobox', 'e2', 'Delete selected')]}), /S3's Action in the plan does not call for a control of that name/);
+  made.done();
+});
+
 test('a record is known by its whole name', () => {
   assert.equal(whole('row "Order 77 Delete"', 'Order 7'), false);
   assert.equal(whole('row "Order 7 Delete"', 'order 7'), true);
