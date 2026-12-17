@@ -204,6 +204,10 @@ test('a control inside the record, on a list or on the record\'s own page', () =
   assert.match(click('getByRole("row", {name: "Seeded item B"}).getByRole("button", {name: "Delete"})'), /in another record/);
   assert.match(click('getByRole("row").filter({hasText: "Seeded"}).getByRole("button", {name: "Delete"})'), /in another record/);
   assert.match(click('getByRole("row").nth(1).getByRole("button", {name: "Delete"})'), /by its position/);
+  // A word of the record's name with a pick by position is the first row that holds the word.
+  assert.match(click('getByRole("row", {name: "item"}).first().getByRole("button", {name: "Delete"})'), /by its position/);
+  assert.match(click('getByRole("row").filter({hasText: /item/}).nth(0).getByRole("button", {name: "Delete"})'), /by its position/);
+  assert.equal(click('getByRole("row", {name: "QA item 1734 Delete"}).first().getByRole("button", {name: "Delete"})'), null);
   assert.equal(click('getByRole("row", {name: "QA item 1734"}).getByRole("button", {name: "Delete"})'), null);
   assert.equal(click('getByRole("row").filter({hasText: /qa item 1734/i}).getByRole("button", {name: "Delete"})'), null);
   assert.equal(click('getByRole("button", {name: "Delete"})'), null);
@@ -278,12 +282,16 @@ test('Enter or a space on the control that has the focus is a click on it', () =
 });
 
 test('a row with no name of its own is named by what it holds', () => {
-  const {click, add, past, page, before, done} = layout();
+  const {click, add, past, page, before, run, out, done} = layout();
   page('- table [ref=e1]:\n  - row [ref=e2]:\n    - cell "Seeded item B" [ref=e3]\n    - button "Actions" [ref=e4]\n  - row [ref=e5]:\n    - cell "QA item 1734" [ref=e6]\n    - button "Actions" [ref=e7]\n');
   past(S1_DONE);
   assert.equal(add(PENDING()), null);
   before('- row [ref=e5]:\n  - cell "QA item 1734" [ref=e6]\n  - button "Actions" [ref=e7]\n');
   assert.match(click('e4', 'button "Actions"'), /in another record, the row of "Seeded item B"/);
+  // The saved record is read from the run's evidence once it has been copied there.
+  fs.renameSync(join(out, 'walkthrough-ABC-1-s3-before.yml'), join(run, 'evidence', 's3-before.yml'));
+  assert.match(click('e4', 'button "Actions"'), /in another record, the row of "Seeded item B"/);
+  assert.equal(click('e7', 'button "Actions"'), null);
   done();
 });
 
@@ -302,6 +310,10 @@ test('what is not held: other clicks, other agents, and a click that names nothi
   assert.equal(click('e5', 'link "Items"'), null);
   assert.equal(click('getByRole("link", {name: "Deleted items"})'), null);
   assert.equal(click('getByRole("button", {name: "Cancel"})'), null);
+  // A selector the guard cannot read is held by what it holds, and has to say what it clicks.
+  assert.match(click('#delete-item-2'), /does not say what it clicks: a selector the guard cannot read/);
+  assert.match(click('#delete-item-2', 'the second button'), /reads as a control that deletes, sends or pays \("delete"\)/);
+  assert.equal(click('#save', 'button "Save"'), null);
   const bare = click('e5');
   assert.match(bare, /does not say what it clicks/);
   assert.match(nextStep(bare), /element set to the control's role and accessible name/);

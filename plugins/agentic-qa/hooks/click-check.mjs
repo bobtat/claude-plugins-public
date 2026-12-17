@@ -286,14 +286,16 @@ export function checkClick(args, {state, outputs, output, call = 'browser_click'
     return found.length === 1 ? found[0] : -1;
   };
   const onPage = find(page);
-  if (!locator && !said && onPage < 0) {
+  // A selector that is no getBy… call says what it clicks only to the browser.
+  const unread = locator && !locator.control;
+  if ((!locator || unread) && !said && onPage < 0) {
     return {refuse: {
-      reason: `${call} on "${target}" does not say what it clicks: a reference alone names nothing, and this one is not in the page as the browser last returned it`,
+      reason: `${call} on "${short(target)}" does not say what it clicks: ${unread ? 'a selector the guard cannot read names nothing' : 'a reference alone names nothing, and this one is not in the page as the browser last returned it'}`,
       hint: 'Send it once more with element set to the control\'s role and accessible name as the page gives them, such as: button "Save"',
     }};
   }
   // What the control is called, by everything that says so: the page, the locator, the executor.
-  const called = [onPage >= 0 ? describe(page[onPage]) : '', locator?.control ? locator.control.names.map(given => given.text ?? String(given.pattern)).join(' ') : '', said];
+  const called = [onPage >= 0 ? describe(page[onPage]) : '', locator?.control ? locator.control.names.map(given => given.text ?? String(given.pattern)).join(' ') : '', unread ? target : '', said];
   const word = called.map(text => WORD.exec(text)?.[1]).find(Boolean)?.toLowerCase().replace(/\s+/g, ' ') ?? null;
   const what = onPage >= 0 ? describe(page[onPage]) : said || target;
 
@@ -332,7 +334,8 @@ export function checkClick(args, {state, outputs, output, call = 'browser_click'
   // A step that acts on no single record: a reset, a message. The open step is all a click needs.
   if (namesNoRecord(object)) return {};
 
-  const file = outputs.map(dir => path.join(dir, `${name}-s${step.slice(1)}-before.yml`)).find(candidate => fs.existsSync(candidate));
+  // Where the server saved it, or where the executor's copy of that file is kept.
+  const file = [...outputs.map(dir => path.join(dir, `${name}-s${step.slice(1)}-before.yml`)), path.join(run, 'evidence', `s${step.slice(1)}-before.yml`)].find(candidate => fs.existsSync(candidate));
   const saved = file ? read(file) : null;
   if (saved === null) {
     return {refuse: {
@@ -357,7 +360,9 @@ export function checkClick(args, {state, outputs, output, call = 'browser_click'
   if (locator?.scoped) {
     // A record's role with no name, or a filter with no text, names no record.
     if (locator.scope.length && !locator.scope.some(given => matches(given, object))) return other(locator.scope.map(given => given.text ?? String(given.pattern)).join(', '));
-    inside = locator.scope.length > 0;
+    // With a pick by position, only a scope that gives the record's whole name still names it:
+    // the first row that holds a word of the name is any row.
+    inside = locator.scope.length > 0 && (!locator.positional || locator.scope.some(given => given.text !== undefined && holds(given.text, object)));
   }
   if (!inside && locator?.positional && (word || locator.scoped)) {
     return {refuse: {
