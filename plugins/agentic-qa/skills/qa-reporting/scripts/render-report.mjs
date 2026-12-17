@@ -10,10 +10,12 @@
 // and of the evidence is escaped, the few constructs that become markup are built here,
 // and the page forbids scripts and anything fetched from elsewhere.
 //
-// It also checks what step-results.md records as observed against the evidence, and
-// says what it found on the page, in evidence-check.md and in what it prints. That part
-// of the page is this script's and not the reporter's: a step whose entry the evidence
-// does not back is shown so whatever the report says of it. See check-evidence.mjs.
+// It also checks what step-results.md records as observed against the evidence, reads
+// what the verifier found from verification.md, and says both on the page, in
+// evidence-check.md and in what it prints. That part of the page is this script's and
+// not the reporter's: a step whose entry the evidence does not back, or that the
+// verifier did not confirm, is shown so whatever the report says of it. See
+// check-evidence.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -26,6 +28,7 @@ export const TEXT_LIMIT = 200_000;
 export const IMAGE_LIMIT = 8_000_000;
 export const WITHHELD = 'evidence withheld — contains a credential, see the working directory';
 export const UNBACKED = '⚠ not backed by evidence';
+export const UNCONFIRMED = '⚠ not confirmed';
 const CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'";
 
 export const escapeHtml = text => String(text).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -103,10 +106,12 @@ const verdictClass = text => {
 
 // Markdown to HTML for the constructs the report template uses: headings, paragraphs,
 // lists, tables, fenced code, rules. Anything else is shown as escaped text. Given the
-// evidence check, a step it found unbacked is marked in any table that gives the step a
-// verdict and under the step's own heading, whether or not the report says so itself.
+// evidence check, a step it found unbacked or the verifier did not confirm is marked in
+// any table that gives the step a verdict and under the step's own heading, whether or
+// not the report says so itself.
 export function renderBody(markdown, dir, sensitive = new Set(), counts = {images: 0, texts: 0, withheld: 0, missing: 0}, check = null) {
   const unbacked = check?.unbacked ?? new Map();
+  const unconfirmed = check?.verification?.unconfirmed ?? new Map();
   const lines = String(markdown).replace(/\r\n?/g, '\n').split('\n');
   const out = [];
   let step = null;
@@ -137,6 +142,8 @@ export function renderBody(markdown, dir, sensitive = new Set(), counts = {image
       out.push(`<h${level}${stepHead ? ` id="${stepHead[1].toLowerCase()}"` : ''}>${inline(heading[2])}</h${level}>`);
       const found = stepHead && unbacked.get(stepHead[1]);
       if (found) out.push(`<p class="unbacked">${escapeHtml(`Evidence check: recorded as ${found.verdict}, ${UNBACKED.slice(2)} — ${found.problems.join('; ')}`)}</p>`);
+      const doubted = stepHead && unconfirmed.get(stepHead[1]);
+      if (doubted) out.push(`<p class="unbacked">${escapeHtml(`Verification: recorded as ${doubted.verdict}, ${UNCONFIRMED.slice(2)} — ${doubted.why}`)}</p>`);
       continue;
     }
     if (/^\s*\|/.test(line)) {
@@ -150,9 +157,10 @@ export function renderBody(markdown, dir, sensitive = new Set(), counts = {image
       const stepColumn = head ? head.findIndex(cell => /^step$/i.test(cell)) : -1;
       const cell = (row, text, n) => {
         if (!/verdict/i.test(head?.[n] ?? '')) return `<td>${inline(text)}</td>`;
-        const flag = unbacked.has((row[stepColumn] ?? '').toUpperCase()) && !/not backed/i.test(text);
+        const name = (row[stepColumn] ?? '').toUpperCase();
+        const flag = unbacked.has(name) && !/not backed/i.test(text) ? UNBACKED : unconfirmed.has(name) && !/not (backed|confirmed)/i.test(text) ? UNCONFIRMED : '';
         const kind = flag ? 'open' : verdictClass(text);
-        return `<td${kind ? ` class="${kind}"` : ''}>${inline(text)}${flag ? ` — ${escapeHtml(UNBACKED)}` : ''}</td>`;
+        return `<td${kind ? ` class="${kind}"` : ''}>${inline(text)}${flag ? ` — ${escapeHtml(flag)}` : ''}</td>`;
       };
       out.push('<table>' + (head ? `<thead><tr>${head.map(text => `<th>${inline(text)}</th>`).join('')}</tr></thead>` : '')
         + `<tbody>${body.map(row => `<tr>${row.map((text, n) => cell(row, text, n)).join('')}</tr>`).join('')}</tbody></table>`);
@@ -205,12 +213,13 @@ figure{margin:.6em 0}figcaption{font-size:.85em;color:#57606a;margin:.2em 0}img{
 @media (prefers-color-scheme:dark){body{color:#e6e9ed;background:#15181c}th,pre,code{background:#22272e}th,td,img,h2,.check{border-color:#3a414a}td.pass{background:#143222}td.fail{background:#3c1a1a}td.open,.check.bad,.unbacked{background:#3a3012}figcaption,.check .about{color:#9aa4af}.evidence-note{color:#f0b46a}a{color:#8ab4f8}}
 `.trim();
 
-export const CHECK_ABOUT = 'Made by the script that built this page, not by the agent that ran the steps. It looks for what each step\'s entry quotes in the evidence file the entry names, and checks that the file is that step\'s own. It does not judge what a quote means.';
+export const CHECK_ABOUT = 'Neither line is by the agent that ran the steps. The evidence check is made by the script that built this page: it looks for what each step\'s entry quotes in the evidence file the entry names, and checks that the file is that step\'s own. It does not judge what a quote means. Verification is a second agent\'s reading of the finished run, counted by the script from that agent\'s findings: whether each step\'s action is in the browser\'s own record of what it ran, and whether the evidence supports the verdict. It only withholds: it gives no verdict of its own.';
 
-// The evidence check as the page shows it, under the title.
+// The evidence check and the verification as the page shows them, under the title.
 export function renderCheck(check) {
   const list = check.lines.length ? `<ul>${check.lines.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` : '';
-  return `<div class="check ${check.counts.unbacked ? 'bad' : 'ok'}"><p><strong>Evidence check:</strong> ${escapeHtml(check.summary)}</p>${list}<p class="about">${escapeHtml(CHECK_ABOUT)}</p></div>`;
+  const bad = check.counts.unbacked || check.counts.unconfirmed || !check.verification.present || check.verification.unread.length;
+  return `<div class="check ${bad ? 'bad' : 'ok'}"><p><strong>Evidence check:</strong> ${escapeHtml(check.summary)}</p><p><strong>Verification:</strong> ${escapeHtml(check.verification.summary)}</p>${list}<p class="about">${escapeHtml(CHECK_ABOUT)}</p></div>`;
 }
 
 export function renderPage(markdown, dir, results = '', check = null) {
@@ -267,6 +276,7 @@ function main(argv) {
   }
   console.log(`${target}: ${counts.images} screenshots and ${counts.texts} text files embedded, ${counts.withheld} withheld, ${counts.missing} not embedded`);
   console.log(`evidence check: ${check.summary}`);
+  console.log(`verification: ${check.verification.summary}`);
   for (const line of check.lines) console.log(`- ${line}`);
   return 0;
 }

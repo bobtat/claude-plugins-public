@@ -6,7 +6,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {CHECK_FILE, checkEvidence, checkFile, parseSeen, planSteps, quoted, stepResults, verdictOf} from './check-evidence.mjs';
-import {renderPage, UNBACKED} from './render-report.mjs';
+import {renderPage, UNBACKED, UNCONFIRMED} from './render-report.mjs';
 
 const script = fileURLToPath(new URL('./render-report.mjs', import.meta.url));
 // A 1x1 PNG.
@@ -215,18 +215,89 @@ test('evidence has to be there, be the step\'s own, and for a browser step inclu
   done();
 });
 
-test('a run on claude-in-chrome says its page text is a copy', () => {
+// What a verifier leaves: a heading for each step that says whether it is confirmed.
+const finding = (step, status, fields = {}) => `## ${step} — ${status}\n${Object.entries(fields).map(([name, value]) => `- **${name}:** ${value}`).join('\n')}\n`;
+
+test('the verifier\'s findings are counted from its headings, and only ever withhold', () => {
   const files = {
-    'step-results.md': entry('S1', {Verdict: 'pass', Evidence: 'evidence/s1-shot.png, evidence/s1-page.txt', Seen: 'evidence/s1-page.txt — `Status: archived`'}),
-    'evidence/s1-shot.png': PNG, 'evidence/s1-page.txt': 'Status: archived\n',
+    'step-plan.md': plan(['S1', 'browser', 'ready'], ['S2', 'api', 'ready'], ['S3', 'api', 'ready'], ['S4', 'api', 'ready'], ['S5', 'api', 'ready']),
+    'step-results.md': [
+      // As reported: the page said archived, and the entry called that the request.
+      entry('S1', {Verdict: 'pass', Evidence: 'evidence/s1-shot.png, evidence/s1-page.yml', Seen: 'evidence/s1-page.yml — `Status: archived`', Observed: 'the request carried status archived'}),
+      entry('S2', {Verdict: 'pass', Evidence: 'evidence/s2-response.json', Seen: 'evidence/s2-response.json — `"ok": true`'}),
+      entry('S3', {Verdict: 'fail', Evidence: 'evidence/s3-response.json', Seen: 'evidence/s3-response.json — `"ok": false`'}),
+      entry('S4', {Verdict: 'skipped', Reason: 'depends on S2, which failed', Evidence: 'none — not executed'}),
+      entry('S5', {Verdict: 'not verified', Reason: 'not observed — the response was not JSON', Evidence: 'none'}),
+    ].join('\n'),
+    'evidence/s1-shot.png': PNG, 'evidence/s1-page.yml': PAGE, 'evidence/s2-response.json': '{"ok": true}', 'evidence/s3-response.json': '{"ok": false}',
   };
-  const chrome = run({...files, 'intake.md': '# Intake: t\n\n**Browser driver:** claude-in-chrome\n'});
-  assert.deepEqual([checkEvidence(chrome.dir).counts.unbacked, checkEvidence(chrome.dir).lines.length], [0, 1]);
-  assert.match(checkEvidence(chrome.dir).lines[0], /^a note: this run used claude-in-chrome/);
-  chrome.done();
-  const playwright = run({...files, 'intake.md': '# Intake: t\n\n**Browser driver:** playwright\n'});
-  assert.deepEqual(checkEvidence(playwright.dir).lines, []);
-  playwright.done();
+  // Every quote is in its file, so the script alone finds nothing.
+  const alone = run(files);
+  const before = checkEvidence(alone.dir);
+  assert.equal(before.counts.unbacked, 0);
+  assert.equal(before.verification.present, false);
+  assert.match(before.verification.summary, /^not done — there is no verification\.md/);
+  assert.equal(checkFile(before).split('\n')[1], `**Verification:** ${before.verification.summary}`);
+  alone.done();
+
+  const {dir, done} = run({...files, 'verification.md': [
+    '# Verification: t\n\n**Verification:** ✅ everything is fine, all 9 steps confirmed\n',
+    finding('S1', 'not confirmed', {'Recorded as': 'pass', Why: 'Expected names the body of `PATCH /api/orders/7`; the only `Seen` line quotes the page, and the browser\'s record has no call that read a request'}),
+    finding('S2', 'confirmed', {Action: 'evidence/s2-response.json is the response', Supports: '`"ok": true` is what Expected names'}),
+    finding('S3', 'Confirmed'),
+    finding('S4', 'not confirmed', {Why: 'S2 passed, so nothing it depends on failed'}),
+    finding('S5', 'confirmed'),
+  ].join('\n')});
+  const check = checkEvidence(dir);
+  // The verifier's own summary line is not what is reported: the headings are counted.
+  assert.equal(check.verification.summary, '⚠️ the verifier did not confirm 1 of 3 steps recorded as run — S1; and questioned 1 recorded as not run — S4');
+  assert.deepEqual([...check.verification.unconfirmed.keys()], ['S1']);
+  assert.equal(check.verification.unconfirmed.get('S1').verdict, 'pass');
+  assert.equal(check.counts.unconfirmed, 1);
+  assert.equal(check.counts.unbacked, 0, 'the script found the quote: what it means was the verifier\'s to say');
+  assert.ok(check.lines.some(line => line.startsWith('S1 (recorded as pass), not confirmed by the verifier: Expected names the body of')));
+  assert.ok(check.lines.includes('S4 (recorded as skipped), not confirmed by the verifier: S2 passed, so nothing it depends on failed'));
+  assert.deepEqual(checkFile(check).split('\n').slice(0, 2), [`**Evidence check:** ${check.summary}`, `**Verification:** ${check.verification.summary}`]);
+
+  // The page marks the step, whatever the report says of it.
+  const markdown = '# Walkthrough Report: t\n\n**Status:** ✅ Passed\n\n## Traceability\n| Step | Behavior | Verdict |\n|---|---|---|\n| S1 | B1 | ✅ Pass |\n| S2 | B2 | ✅ Pass |\n\n## S1 — one\n- Verdict: ✅ Pass\n\n## S2 — two\n- Verdict: ✅ Pass\n';
+  const {page} = renderPage(markdown, dir, '', check);
+  assert.match(page, /<div class="check bad"><p><strong>Evidence check:<\/strong> ✅ all 3 steps recorded as run quote their own evidence[^<]*<\/p><p><strong>Verification:<\/strong> ⚠️ the verifier did not confirm 1 of 3/);
+  assert.match(page, new RegExp(`<td class="open">✅ Pass — ${UNCONFIRMED}</td>`));
+  assert.match(page, /<td class="pass">✅ Pass<\/td>/);
+  assert.match(page, /<h2 id="s1">S1 — one<\/h2>\n<p class="unbacked">Verification: recorded as pass, not confirmed — Expected names the body of/);
+  assert.ok(!/<h2 id="s2">S2 — two<\/h2>\n<p class="unbacked">/.test(page));
+  const told = renderPage(markdown.replace('| S1 | B1 | ✅ Pass |', '| S1 | B1 | ❔ not verified — recorded as pass, not confirmed: the request was not read |'), dir, '', check).page;
+  assert.equal(told.split(UNCONFIRMED).length, 1, 'a report that already says so is not marked twice');
+  done();
+});
+
+test('a verifier that confirms everything, some of it, or nothing it was asked about', () => {
+  const files = {
+    'step-results.md': ['S1', 'S2'].map(step => entry(step, {Verdict: 'pass', Evidence: `evidence/${step.toLowerCase()}-response.json`, Seen: `evidence/${step.toLowerCase()}-response.json — \`"ok": true\``})).join('\n'),
+    'evidence/s1-response.json': '{"ok": true, "n": 1}', 'evidence/s2-response.json': '{"ok": true, "n": 2}',
+  };
+  const summary = text => {
+    const {dir, done} = run({...files, 'verification.md': text});
+    const {verification, counts} = checkEvidence(dir);
+    done();
+    return [verification.summary, counts.unconfirmed, verification.unread];
+  };
+  assert.deepEqual(summary(finding('S1', 'confirmed') + finding('S2', 'confirmed')), ['✅ the verifier confirmed all 2 steps recorded as run', 0, []]);
+  assert.deepEqual(summary(finding('S1', 'confirmed')), ['✅ the verifier confirmed 1 of 2 steps recorded as run; it gave no finding for 1 — S2', 0, ['S2']]);
+  assert.deepEqual(summary('# Verification\n\nAll good.\n'), ['⚠️ verification.md gives no finding for any step recorded as run', 0, ['S1', 'S2']]);
+  assert.deepEqual(summary(finding('S1', 'looks fine') + finding('S2', 'pass')), ['⚠️ verification.md gives no finding for any step recorded as run', 0, ['S1', 'S2']]);
+  // A reason is asked for, and its absence is said. Text from the run stays text.
+  const {dir, done} = run({...files, 'verification.md': finding('S1', 'not confirmed') + finding('S2', 'unconfirmed', {Why: '<script>alert(1)</script>'})});
+  const check = checkEvidence(dir);
+  assert.equal(check.verification.summary, '⚠️ the verifier did not confirm 2 of 2 steps recorded as run — S1, S2');
+  assert.equal(check.verification.unconfirmed.get('S1').why, 'the verifier gave no reason');
+  assert.ok(!/<script/i.test(renderPage('# R\n\n## S2 — two\n- Verdict: ✅ Pass\n', dir, '', check).page));
+  done();
+  // Nothing recorded as run leaves nothing to verify, whatever the file says.
+  const none = run({'step-results.md': entry('S1', {Verdict: 'blocked', Reason: 'Q2'}), 'verification.md': finding('S1', 'confirmed')});
+  assert.equal(checkEvidence(none.dir).verification.summary, 'no step is recorded as run, so there was nothing to verify');
+  none.done();
 });
 
 test('without a plan the evidence is still checked', () => {
@@ -278,9 +349,11 @@ test('the script prints the check and leaves it in a file whose first line is th
   const printed = result.stdout.trim().split('\n');
   assert.match(printed[0], /walkthrough-report\.html: 0 screenshots and 1 text files embedded, 0 withheld, 0 not embedded$/);
   assert.equal(printed[1], 'evidence check: ⚠️ 1 of 1 steps recorded as run is not backed by evidence — S1');
-  assert.equal(printed[2], '- S1 (recorded as pass): it has no `Seen` line, so nothing ties what it says it observed to its evidence');
+  assert.match(printed[2], /^verification: not done — there is no verification\.md/);
+  assert.equal(printed[3], '- S1 (recorded as pass): it has no `Seen` line, so nothing ties what it says it observed to its evidence');
   const file = fs.readFileSync(path.join(dir, CHECK_FILE), 'utf8');
   assert.equal(file.split('\n')[0], '**Evidence check:** ⚠️ 1 of 1 steps recorded as run is not backed by evidence — S1');
+  assert.match(file.split('\n')[1], /^\*\*Verification:\*\* not done — /);
   assert.equal(file, checkFile(checkEvidence(dir)));
   assert.match(fs.readFileSync(path.join(dir, 'walkthrough-report.html'), 'utf8'), /<div class="check bad">/);
   done();
