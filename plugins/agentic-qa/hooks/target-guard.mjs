@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {checkEntries} from '../skills/qa-reporting/scripts/check-evidence.mjs';
-import {checkClick, checkKey, pendingProblems, readState, stateFile, writeState} from './click-check.mjs';
+import {checkClick, checkKey, checkRequests, pendingProblems, readState, stateFile, writeState, writesSomething} from './click-check.mjs';
 
 const PLUGIN_AGENT = 'agentic-qa:';
 const EXECUTOR = 'agentic-qa:step-executor';
@@ -501,7 +501,20 @@ function checkCurlValue(flag, word, uses) {
   return null;
 }
 
+// The requests the command being read would send, each with its method, for decide()
+// to hold to the plan. A click names a control. A request names a method and a path.
+const SENT = [];
+const CURL_SENDS_DATA = new Set(['-d', '--data', '--data-raw', '--data-binary', '--data-urlencode', '--json', '-F', '--form', '--form-string']);
+
 function checkCurl(args, allowedHosts, uses) {
+  const asked = {explicit: null, data: false, get: false, head: false, upload: false, urls: []};
+  const note = (flag, value) => {
+    if (flag === '-X' || flag === '--request') asked.explicit = value?.dynamic ? '?' : String(value?.text ?? '').toUpperCase();
+    else if (CURL_SENDS_DATA.has(flag)) asked.data = true;
+    else if (flag === '-T' || flag === '--upload-file') asked.upload = true;
+    else if (flag === '-G' || flag === '--get') asked.get = true;
+    else if (flag === '-I' || flag === '--head') asked.head = true;
+  };
   // curl reads ~/.curlrc unless told not to, and that file can set a proxy.
   const first = args[0]?.text;
   if (first !== '-q' && first !== '--disable') return 'curl must start with -q, so no config file can redirect it';
@@ -514,25 +527,28 @@ function checkCurl(args, allowedHosts, uses) {
       const value = args[++i];
       const r = checkUrl(value?.text ?? '', allowedHosts);
       if (r) return r;
+      asked.urls.push({text: value.text, dynamic: Boolean(value.dynamic)});
       urls++;
       continue;
     }
     if (text.startsWith('--')) {
-      if (CURL_LONG_FLAGS.has(text)) continue;
+      if (CURL_LONG_FLAGS.has(text)) { note(text); continue; }
       if (!CURL_LONG_WITH_VALUE.has(text)) return notListed(text);
       const r = checkCurlValue(text, args[++i], uses);
       if (r) return r;
+      note(text, args[i]);
       continue;
     }
     if (text.startsWith('-') && text.length > 1) {
       if (args[i].brace) return spellOut(`curl "${text}" has an unquoted brace, which the shell expands into several arguments`, 'Send it once more with that value in quotes');
       for (let k = 1; k < text.length; k++) {
-        if (CURL_SHORT_FLAGS.has(text[k])) continue;
+        if (CURL_SHORT_FLAGS.has(text[k])) { note(`-${text[k]}`); continue; }
         if (!CURL_SHORT_WITH_VALUE.has(text[k])) return notListed(`-${text[k]}`);
         const attached = text.slice(k + 1);
         const value = attached ? {text: attached, dynamic} : args[++i];
         const r = checkCurlValue(`-${text[k]}`, value, uses);
         if (r) return r;
+        note(`-${text[k]}`, value);
         break;
       }
       continue;
@@ -540,9 +556,14 @@ function checkCurl(args, allowedHosts, uses) {
     if (/[{}[\]]/.test(text.split(/[?#]/)[0]) && !/^https?:\/\/\[[0-9a-f:]+\]/i.test(text)) return `"${text}" uses curl URL globbing`;
     const r = checkUrl(text, allowedHosts);
     if (r) return r;
+    asked.urls.push({text, dynamic: Boolean(dynamic)});
     urls++;
   }
-  return urls ? null : 'curl with no literal URL can\'t be checked';
+  if (!urls) return 'curl with no literal URL can\'t be checked';
+  // What curl sends when it is told nothing: data makes a POST, -G puts it back in the address.
+  const method = asked.explicit ?? (asked.head ? 'HEAD' : asked.upload ? 'PUT' : asked.data && !asked.get ? 'POST' : 'GET');
+  SENT.push({method, urls: asked.urls});
+  return null;
 }
 
 // Reads a sed script the way sed does and accepts only s, p, d, q and n. GNU sed
@@ -1278,7 +1299,7 @@ function checkRecording(stages, use) {
     const opening = [...new Set(runs.flatMap(run => pendingProblems(run, stage.body)))];
     if (opening.length) {
       return spellOut(`the entry was not added to "${use.text}", because what it says of an irreversible step is not what the plan says — ${opening.join('; ')}`,
-        'Nothing was recorded, and the step\'s action has not been cleared. If nothing covers the step, add its pending entry with no Authorization line and end your turn with an ESCALATION for it. If the entry named the wrong record, add it once more with `Acts on` set to the record the plan names, as the page shows it',
+        'Nothing was recorded, and the step\'s action has not been cleared. If nothing covers the step, add its pending entry with no Authorization line and end your turn with an ESCALATION for it. If the entry named the wrong record, add it once more with `Acts on` set to the record the plan names, as the page shows it or as the `Outputs` of the step that made it give it',
         'Do not send the step\'s action until its pending entry has been added');
     }
     RECORDED.run = runs.length === 1 ? runs[0] : null;
@@ -1769,7 +1790,16 @@ export function decide(input, settings, env = process.env) {
   if (NETWORK_RESTRICTED.has(agent)) {
     return tool === 'Bash' ? checkRestrictedBash(args.command ?? '') : null;
   }
-  if (agent === RUNNER) return tool === 'Bash' ? checkRunnerBash(args.command ?? '', settings, env, place) : null;
+  if (agent === RUNNER) {
+    if (tool !== 'Bash') return null;
+    SENT.length = 0;
+    const reason = checkRunnerBash(args.command ?? '', settings, env, place);
+    if (reason) return reason;
+    // qa-runner reads the target to see that it answers. A request that changes
+    // something is a step's, and the executor sends it, held to the plan.
+    const writes = SENT.flatMap(({method, urls}) => urls.filter(url => writesSomething(method, url.text)).map(url => `${method} ${url.text}`))[0];
+    return writes ? `curl would send "${writes}", a request that changes something: qa-runner only reads the target, and a request that acts is a step of the plan, sent by the executor` : null;
+  }
   if (agent === REPORTER) return tool === 'Bash' ? checkReporterBash(args.command ?? '', settings, env, place) : null;
   if (agent === VERIFIER) return tool === 'Bash' ? checkVerifierBash(args.command ?? '', settings, env, place) : null;
   if (agent !== EXECUTOR) return null;
@@ -1778,10 +1808,15 @@ export function decide(input, settings, env = process.env) {
   const kept = place ? stateFile(place.output, input.session_id) : null;
   if (tool === 'Bash') {
     RECORDED.run = null;
+    SENT.length = 0;
     const reason = checkExecutorBash(args.command ?? '', settings, env, place) ?? checkResponseMask(args.command ?? '');
+    if (reason) return reason;
+    // A request that changes something is the plan's own, as a click that deletes is.
+    const refuse = kept ? checkRequests(SENT, {state: readState(kept)}) : null;
+    if (refuse) return refuse.hint ? spellOut(refuse.reason, refuse.hint, refuse.last ?? 'If it is refused again, end your turn with an ESCALATION saying what was refused') : refuse.reason;
     // A new entry closes whatever a click had opened: the next step starts from nothing.
-    if (!reason && RECORDED.run && kept) writeState(kept, {run: RECORDED.run, armed: false});
-    return reason;
+    if (RECORDED.run && kept) writeState(kept, {run: RECORDED.run, armed: false});
+    return null;
   }
   if (tool === `${PLAYWRIGHT}browser_click` || tool === `${PLAYWRIGHT}browser_press_key`) {
     if (!place) return null;

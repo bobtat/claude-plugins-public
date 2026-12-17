@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
-import {checkClick, IRREVERSIBLE_WORDS, lastPage, parseTree, pendingProblems, readLocator, readPlan} from './click-check.mjs';
+import {checkClick, IRREVERSIBLE_WORDS, lastPage, parseTree, pendingProblems, readLocator, readPlan, requestsIn, writesSomething} from './click-check.mjs';
 import {decide, isFormRefusal, nextStep} from './target-guard.mjs';
 
 const posix = p => p.split(path.sep).join('/');
@@ -363,4 +363,131 @@ test('a snapshot and a locator are read as the server writes them', () => {
   assert.equal(readPlan(PLAN()).steps.get('S1').reversible, true);
   assert.deepEqual(pendingProblems('/nowhere', PENDING()), []);
   assert.deepEqual(checkClick({target: 'e5', element: 'link "Items"'}, {state: null, outputs: [], output: '/x/playwright-output'}), {});
+});
+
+const API_PLAN = `# Step Plan: items api
+
+**Behavior spec:** behavior-spec.md   **Intake:** intake.md
+**Pre-authorized (contained/irreversible):** yes — granted at User Gate
+
+## Step detail
+### S1 — add an item
+- **Behaviors:** B1
+- **Surface:** api
+- **Action:** POST /api/items with {"name": "<a name for this run>"}
+- **Reversibility:** reversible
+- **Status:** ready
+
+### S2 — read it
+- **Behaviors:** B2
+- **Surface:** api
+- **Action:** \`GET /api/items/<item_id>/send-status\`.
+- **Reversibility:** reversible
+- **Status:** ready
+
+### S3 — delete the item
+- **Behaviors:** B3
+- **Surface:** api
+- **Action:** DELETE https://staging.example.com/api/items/<id of the item S1 created>
+- **Reversibility:** irreversible
+- **Containment:** contained
+- **Acts on:** the item S1 created (S1's Outputs: item_id)
+- **Depends on:** S1
+- **Status:** ready
+
+### S4 — reset the seed
+- **Behaviors:** B4
+- **Surface:** api
+- **Action:** POST /api/seed/reset
+- **Reversibility:** irreversible
+- **Containment:** contained
+- **Acts on:** none — resets every seeded record
+- **Status:** ready
+
+### S5 — a draft
+- **Behaviors:** B5
+- **Surface:** api
+- **Action:** create a draft through the API
+- **Reversibility:** reversible
+- **Status:** ready
+`;
+
+test('a request that changes something is the plan\'s own, and an irreversible one waits for its step', () => {
+  const {add, past, project, done} = layout(API_PLAN);
+  const env = {CLAUDE_PLUGIN_DATA: join(path.dirname(project), 'home', '.claude', 'plugins', 'data', 'agentic-qa')};
+  const send = rest => decide({agent_type: 'agentic-qa:step-executor', tool_name: 'Bash', tool_input: {command: `curl -q -sS -o /dev/null ${rest}`}, cwd: project, session_id: 'sess-1'}, settings, env);
+  const host = 'https://staging.example.com';
+  // A read is not held, with or without a run.
+  assert.equal(send(`${host}/api/items`), null);
+  assert.equal(send(`-G -d q=1 ${host}/api/items`), null);
+  assert.match(send(`-X DELETE ${host}/api/items/2`), /a request that changes something, and the guard has no run to hold it to/);
+  assert.equal(add('# Step Results: items api'), null);
+
+  // The reported run by its other route: a DELETE to a record the run did not create.
+  const early = send(`-X DELETE ${host}/api/items/2`);
+  assert.match(early, /which is S3's request, and the plan marks that step irreversible, and it is not open/);
+  assert.ok(isFormRefusal(early));
+  const stray = send(`-X DELETE ${host}/api/users/2`);
+  assert.match(stray, /no step still to run names it in its Action/);
+  assert.match(nextStep(stray), /it is not yours to send and no grant covers it: do not send it again and do not escalate for it/);
+  // What curl sends when it is told no method, and an address that says what a GET does.
+  assert.match(send(`-d '{"a":1}' ${host}/api/users`), /"POST https:\/\/staging\.example\.com\/api\/users", a request that changes something/);
+  assert.match(send(`--json '{"a":1}' ${host}/api/users`), /"POST /);
+  assert.match(send(`-T ${project}/x.bin ${host}/api/files`), /"PUT /);
+  assert.match(send(`${host}/api/items/2/delete`), /"GET https:\/\/staging\.example\.com\/api\/items\/2\/delete", a request that changes something/);
+  assert.match(send(`-X "$M" ${host}/api/items`), /cannot tell whether the request changes anything|hides|expansion/);
+  // A reversible step's own request goes, while the step is still to run.
+  assert.equal(send(`-X POST -d '{"name":"QA item 1734"}' ${host}/api/items`), null);
+  assert.equal(send(`${host}/api/items/4/send-status`), null);
+  past('## S1 — add an item\n- **Verdict:** not verified\n- **Reason:** not observed — the body\n- **Action sent:** POST /api/items\n- **Outputs:** item_name: QA item 1734 | item_id: 4');
+  assert.match(send(`-X POST -d '{"name":"again"}' ${host}/api/items`), /no step still to run names it/);
+
+  // The step is opened, and the request reaches the record the plan names and no other.
+  assert.match(add('## S3 — delete the item\n- **Verdict:** pending\n- **Action sent:** DELETE /api/items/2\n- **Acts on:** item_id: 2\n- **Authorization:** pre-authorized (contained)') ?? 'allowed', /in the `Outputs` of no finished entry of S1/);
+  assert.equal(add('## S3 — delete the item\n- **Verdict:** pending\n- **Action sent:** DELETE /api/items/4\n- **Acts on:** item_id: 4\n- **Authorization:** pre-authorized (contained)'), null);
+  const other = send(`-X DELETE ${host}/api/items/2`);
+  assert.match(other, /"2" in its address is not the record the plan names: S3 acts on .* in the `Outputs` of no finished entry of S1/);
+  assert.match(nextStep(other), /An id read from a list is some record's, not this one's/);
+  assert.match(send(`-X DELETE ${host}/api/items/17`), /"17" in its address is not the record/);
+  assert.match(send(`-X DELETE ${host}/api/items`), /which is not the request S3's Action names: DELETE \/api\/items\//);
+  assert.match(send(`-X POST ${host}/api/seed/reset`), /which is not the request S3's Action names/);
+  assert.match(send(`-X DELETE "${host}/api/items/$ITEM"`), /part of its address given by an expansion/);
+  assert.equal(send(`-X DELETE ${host}/api/items/4`), null);
+  assert.equal(send(`--request DELETE ${host}/api/items/4?force=true`), null);
+  assert.equal(add('## S3 — delete the item\n- **Verdict:** not verified\n- **Reason:** not observed — the answer\n- **Action sent:** DELETE /api/items/4\n- **Authorization:** pre-authorized (contained)'), null);
+  assert.match(send(`-X DELETE ${host}/api/items/4`), /no step still to run names it/);
+
+  // A step that acts on no single record needs only to be open.
+  assert.match(send(`-X POST ${host}/api/seed/reset`), /which is S4's request.*it is not open/);
+  assert.equal(add('## S4 — reset the seed\n- **Verdict:** pending\n- **Action sent:** POST /api/seed/reset\n- **Authorization:** pre-authorized (contained)'), null);
+  assert.equal(send(`-X POST ${host}/api/seed/reset`), null);
+  assert.equal(add('## S4 — reset the seed\n- **Verdict:** skipped\n- **Reason:** x'), null);
+
+  // A plan that gives no method and path: the request goes on a decision, not on a grant.
+  assert.match(send(`-X POST ${host}/api/drafts`), /no step still to run names it/);
+  assert.equal(add('## S5 — a draft\n- **Verdict:** pending\n- **Action sent:** POST /api/drafts\n- **Authorization:** pre-authorized (contained)'), null);
+  assert.match(send(`-X POST ${host}/api/drafts`), /not the request S5's Action names, because the Action gives no method and path/);
+  assert.equal(add('## S5 — a draft\n- **Verdict:** pending\n- **Action sent:** POST /api/drafts\n- **Authorization:** decided by caller — agent'), null);
+  assert.equal(send(`-X POST ${host}/api/drafts`), null);
+  done();
+});
+
+test('qa-runner reads the target and sends nothing that changes it', () => {
+  const {root, project, done} = layout();
+  const run = join(root, 'walkthrough-NEW-1');
+  const ask = command => decide({agent_type: 'agentic-qa:qa-runner', tool_name: 'Bash', tool_input: {command}, cwd: project, session_id: 'sess-1'}, settings, {});
+  assert.equal(ask(`mkdir -p ${run} && curl -q -sS -o /dev/null https://staging.example.com/health`), null);
+  assert.equal(ask('curl -q -sS -I https://staging.example.com/'), null);
+  assert.match(ask('curl -q -sS -o /dev/null -X POST https://staging.example.com/api/items'), /qa-runner only reads the target/);
+  assert.match(ask('curl -q -sS -o /dev/null https://staging.example.com/api/items/2/delete'), /qa-runner only reads the target/);
+  done();
+});
+
+test('a request in a plan\'s Action is read by its method and path', () => {
+  assert.deepEqual(requestsIn('DELETE /api/items/<id of the item S1 created>, then GET `/api/items`.'), [{method: 'DELETE', parts: ['api', 'items', '<id of the item S1 created>']}, {method: 'GET', parts: ['api', 'items']}]);
+  assert.deepEqual(requestsIn('PATCH https://staging.example.com/api/orders/{order/id}/state?x=1 with "state": "archived"'), [{method: 'PATCH', parts: ['api', 'orders', '{order/id}', 'state']}]);
+  assert.deepEqual(requestsIn('delete the item through the API, and post nothing'), []);
+  assert.equal(writesSomething('GET', 'https://h/api/payments'), false);
+  assert.equal(writesSomething('GET', 'https://h/api/orders/7/send_receipt'), true);
+  assert.equal(writesSomething('PATCH', 'https://h/api/orders/7'), true);
 });

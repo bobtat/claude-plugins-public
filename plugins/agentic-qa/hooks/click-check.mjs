@@ -254,8 +254,8 @@ export function pendingProblems(run, added) {
     if (why) { problems.push(`${entry.step}: ${why}`); continue; }
     const object = unquoted(field(entry, 'acts on'));
     if (!planned || namesNoRecord(planned.actsOn)) continue;
-    if (namesNoRecord(object)) { problems.push(`${entry.step}: the plan says this step acts on "${short(planned.actsOn)}", and the entry has no \`Acts on\` line naming that record as the page shows it`); continue; }
-    if (object.length < 3) { problems.push(`${entry.step}: \`Acts on\` is "${object}", too short to tell one record from another`); continue; }
+    if (namesNoRecord(object)) { problems.push(`${entry.step}: the plan says this step acts on "${short(planned.actsOn)}", and the entry has no \`Acts on\` line naming that record as the page shows it, or as the \`Outputs\` of the step that made it give it`); continue; }
+    if (object.length < 3) { problems.push(`${entry.step}: \`Acts on\` is "${object}", too short to tell one record from another: give the record as the page names it, or as the earlier step's \`Outputs\` do, name and value, such as \`order_id: 7\``); continue; }
     // The record is the one the plan names: by its name, or as an earlier step's output.
     const from = [...new Set(planned.actsOn.match(/\bS\d+\b/gi)?.map(step => step.toUpperCase()) ?? [])].filter(step => step !== entry.step);
     if (holds(planned.actsOn, object)) continue;
@@ -412,6 +412,151 @@ export function checkKey(args, context) {
   const active = page?.findLast(node => node.ref && /\[active\]/.test(node.body));
   if (!active || TEXT_ROLES.has(active.role)) return {};
   return checkClick({target: active.ref, element: describe(active)}, {...context, call: `browser_press_key ${args.key === ' ' ? 'Space' : args.key}`});
+}
+
+// A request, as an `api` step sends one. The same run was one request away from the
+// same thing: a DELETE to the address of a record the run did not create, on a host
+// the allowlist has, with a grant that covered deleting what the run created. The
+// guard checked the host. So a request that changes something is held as a click is:
+// it is the request a step of the plan names, by method and path; an irreversible
+// step's is sent only while that step is open; and what fills the path's placeholders
+// is what the plan's record gives, an earlier step's output or a name in the plan.
+
+const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const pathOf = text => {
+  const rest = String(text).replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, '');
+  // A slash inside a placeholder is the plan's wording, not the path's.
+  const parts = [];
+  let part = '';
+  let depth = 0;
+  for (const char of rest) {
+    if (depth === 0 && (char === '?' || char === '#')) break;
+    if (char === '<' || char === '{') depth++;
+    else if ((char === '>' || char === '}') && depth) depth--;
+    if (char === '/' && depth === 0) { if (part) parts.push(part); part = ''; } else part += char;
+  }
+  if (part) parts.push(part);
+  return parts;
+};
+// A GET is a read unless its address says otherwise: /orders/7/delete is not one.
+const pathWord = text => pathOf(text).map(part => WORD.exec(part.replace(/[-_.]+/g, ' '))?.[1]).find(Boolean)?.toLowerCase() ?? null;
+export const writesSomething = (method, url) => !READS.has(method) || pathWord(url) !== null;
+
+// A part of a path the plan leaves to be filled: <id>, {id}, :id, $ID, or a part that holds one.
+const PLACEHOLDER = /<[^>]*>|\{[^}]*\}|^:[A-Za-z_][\w-]*$|^\$[A-Za-z_]\w*$|^\[[^\]]*\]$/;
+// The requests a step's Action names: a method in capitals and the path after it.
+export function requestsIn(action) {
+  const out = [];
+  // A placeholder may hold spaces, `<id of the order S2 created>`, and the path goes on after it.
+  const call = /(?<![A-Za-z])(GET|HEAD|POST|PUT|PATCH|DELETE)\s+[`"']?((?:https?:\/\/[^\s`"'/]+)?\/(?:<[^>\n]*>|\{[^}\n]*\}|[^\s`"'<{])*)/g;
+  for (let found; (found = call.exec(String(action)));) {
+    // A sentence's own punctuation after the path is not part of it.
+    out.push({method: found[1], parts: pathOf(found[2].replace(/[.,;:)]+$/, ''))});
+  }
+  return out;
+}
+
+const decoded = part => { try { return decodeURIComponent(part); } catch { return part; } };
+// What fills the placeholders when a request is the one an Action names, or null when it is not.
+function fills(named, method, parts) {
+  if (named.method !== method || named.parts.length !== parts.length) return null;
+  const values = [];
+  for (let n = 0; n < parts.length; n++) {
+    if (PLACEHOLDER.test(named.parts[n])) values.push(decoded(parts[n]));
+    else if (decoded(named.parts[n]) !== decoded(parts[n])) return null;
+  }
+  return values;
+}
+const matched = (planned, method, parts) => requestsIn(planned.action).map(named => fills(named, method, parts)).find(Boolean) ?? null;
+// A value is the record's when it stands whole in what names the record: 4 is not in 1734.
+const whole = (text, value) => {
+  const hay = String(text);
+  const inWord = char => char !== undefined && /[\p{L}\p{N}_-]/u.test(char);
+  for (let at = hay.indexOf(value); value && at >= 0; at = hay.indexOf(value, at + 1)) {
+    if (!inWord(hay[at - 1]) && !inWord(hay[at + value.length])) return true;
+  }
+  return false;
+};
+
+// What the requests of one command may do. Returns {reason, hint, last} to refuse, or null.
+export function checkRequests(sent, {state}) {
+  for (const {method, urls} of sent) {
+    for (const url of urls) {
+      if (!writesSomething(method, url.text)) continue;
+      const request = `${method} ${short(url.text)}`;
+      const run = state?.run ?? null;
+      if (!run) {
+        return {
+          reason: `curl would send "${request}", a request that changes something, and the guard has no run to hold it to, because nothing has been added to step-results.md yet`,
+          hint: 'Create the file first, with: cat >> <working directory>/step-results.md <<\'ENTRY\', the line `# Step Results: <title>`, and ENTRY on a line of its own. Then send the command once more',
+        };
+      }
+      const known = readRun(run);
+      if (!known.readable) return {reason: `curl would send "${request}", a request that changes something, and step-plan.md could not be read in "${run}", so nothing says the plan calls for it`};
+      if (method === '?') {
+        return {
+          reason: 'curl -X is given by an expansion, so the guard cannot tell whether the request changes anything',
+          hint: 'Send it once more with the method written out',
+        };
+      }
+      const parts = pathOf(url.text);
+      const open = known.open;
+      const planned = open ? known.plan.steps.get(open.step) : null;
+      const unclear = open ? cleared(open, planned, known.plan) : null;
+      const toRun = [...known.plan.steps.values()].filter(step => (step.status === 'ready' || step.status === 'observe') && !known.finished(step.step));
+
+      if (open && !unclear) {
+        const values = planned ? matched(planned, method, parts) : null;
+        if (!values) {
+          // A plan that gives no method and path has nothing to hold the request to. Then a
+          // decision made on an escalation that named the request is what covers it.
+          const named = planned ? requestsIn(planned.action) : [];
+          if (!named.length && !/^\W*pre-authorized\b/i.test(field(open, 'authorization'))) continue;
+          return {
+            reason: `curl would send "${request}", which is not the request ${open.step}'s Action names${named.length ? `: ${named.map(one => `${one.method} /${one.parts.join('/')}`).join(', ')}` : ', because the Action gives no method and path'}`,
+            hint: named.length
+              ? `${open.step} is open, and what is sent for it is the plan's own request: that method, that path, with each placeholder filled from the record the plan names. If the plan's request cannot be sent as written, that is what the step observed: record it, and send nothing in its place`
+              : `End your turn with an ESCALATION saying which request ${open.step} needs, and send it only on an answer to proceed, after adding the step's pending entry again with that answer as its Authorization`,
+          };
+        }
+        if (!planned.reversible && !namesNoRecord(planned.actsOn) && values.length) {
+          if (url.dynamic) {
+            return {
+              reason: `curl would send "${request}" for ${open.step}, which acts on "${short(planned.actsOn)}", with part of its address given by an expansion, so nothing shows which record it reaches`,
+              hint: 'Send it once more with the address written out in full, the record\'s id included: an id is not a secret',
+            };
+          }
+          const from = [...new Set(planned.actsOn.match(/\bS\d+\b/gi)?.map(step => step.toUpperCase()) ?? [])].filter(step => step !== open.step);
+          const names = [planned.actsOn, ...from.filter(known.finished).flatMap(step => known.last.get(step).fields.get('outputs') ?? [])].join('\n');
+          const stray = values.find(value => !whole(names, value));
+          if (stray !== undefined) {
+            return {
+              reason: `curl would send "${request}" for ${open.step}, and "${short(stray)}" in its address is not the record the plan names: ${open.step} acts on "${short(planned.actsOn)}", and that value is ${from.length ? `in the \`Outputs\` of no finished entry of ${from.join(' or ')}` : 'not in the plan\'s `Acts on`'}`,
+              hint: `Send the request only to the record the plan names${from.length ? `, with the id ${from.join(' or ')}'s entry gives in its \`Outputs\`` : ''}. An id read from a list is some record's, not this one's`,
+              last: 'If the record the plan names cannot be reached, that is what the step observed: record it, and send nothing in its place',
+            };
+          }
+        }
+        continue;
+      }
+
+      const reversible = toRun.find(step => step.reversible && matched(step, method, parts));
+      if (reversible) continue;
+      const irreversible = toRun.find(step => !step.reversible && matched(step, method, parts));
+      if (irreversible) {
+        return {
+          reason: `curl would send "${request}", which is ${irreversible.step}'s request, and the plan ${irreversible.contained || irreversible.escapes ? 'marks that step irreversible' : 'gives that step no reversibility, which is read as irreversible'}, and it is not open${open ? `: the last entry in step-results.md is ${open.step}'s pending entry, and ${unclear}` : ': the last entry in step-results.md is not its pending entry'}`,
+          hint: `Do what the Irreversible steps section of agentic-qa:step-execution says, in its order: check ${irreversible.step}'s authorization, and escalate if nothing covers it; add its pending entry, with \`Acts on\` when the plan's step has one; then send the command once more`,
+        };
+      }
+      return {
+        reason: `curl would send "${request}", a request that changes something, and no step still to run names it in its Action`,
+        hint: 'If the plan\'s Action for the step you are on does not call for this request, it is not yours to send and no grant covers it: do not send it again and do not escalate for it. Carry on with the plan\'s own action',
+        last: 'If the step\'s Action does call for it: when the Action names another method or path, send the plan\'s own, since what that does is the step\'s result. When the Action gives no method and path at all, end your turn with an ESCALATION saying which request the step needs, and send it only on an answer to proceed, after adding the step\'s pending entry with that answer as its Authorization',
+      };
+    }
+  }
+  return null;
 }
 
 // The guard's own note of where the executor is recording, a file to a session, in a
