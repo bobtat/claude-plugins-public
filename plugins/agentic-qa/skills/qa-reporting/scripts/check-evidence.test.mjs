@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {CHECK_FILE, checkEvidence, checkFile, parseSeen, planSteps, quoted, stepResults, verdictOf} from './check-evidence.mjs';
+import {CHECK_FILE, checkEntries, checkEvidence, checkFile, parseSeen, planSteps, quoted, stepResults, verdictOf} from './check-evidence.mjs';
 import {renderPage, UNBACKED, UNCONFIRMED} from './render-report.mjs';
 
 const script = fileURLToPath(new URL('./render-report.mjs', import.meta.url));
@@ -298,6 +298,38 @@ test('a verifier that confirms everything, some of it, or nothing it was asked a
   const none = run({'step-results.md': entry('S1', {Verdict: 'blocked', Reason: 'Q2'}), 'verification.md': finding('S1', 'confirmed')});
   assert.equal(checkEvidence(none.dir).verification.summary, 'no step is recorded as run, so there was nothing to verify');
   none.done();
+});
+
+test('an entry is checked as it would stand once added, and only the steps it names', () => {
+  const {dir, done} = run({
+    'step-plan.md': plan(['S1', 'browser', 'ready'], ['S2', 'browser', 'ready'], ['S3', 'api', 'ready']),
+    // S1 was recorded without evidence before anything checked it. That is S1's problem.
+    'step-results.md': `# Step Results: t\n\n${entry('S1', {Verdict: 'pass', Observed: 'it worked'})}`,
+    'evidence/s2-page.yml': PAGE, 'evidence/s2-archive.png': PNG, 'evidence/s3-response.json': BODY,
+  });
+  const problems = added => checkEntries(dir, added).map(step => `${step.step} ${step.verdict}: ${step.problems.join(' | ')}`);
+  const good = entry('S2', {Verdict: 'pass', Evidence: 'evidence/s2-archive.png, evidence/s2-page.yml', Seen: 'evidence/s2-page.yml — `Status: archived`'});
+  assert.deepEqual(problems(good), []);
+  // What a request carried, recorded from the page: the quote is in no file of the step's.
+  const guess = entry('S2', {Verdict: 'pass', Evidence: 'evidence/s2-archive.png, evidence/s2-page.yml', Seen: 'evidence/s2-request-body.json — `"status": "archived"`'});
+  assert.match(problems(guess).join('\n'), /^S2 pass: `Seen` cites evidence\/s2-request-body.json, which is not in the run's evidence folder$/);
+  assert.match(problems(good.replace('Status: archived', 'Status: shipped')).join('\n'), /`Seen` quotes `Status: shipped`, which is not in evidence\/s2-page.yml/);
+  // Another step's reading, and no reading at all.
+  assert.match(problems(entry('S3', {Verdict: 'pass', Evidence: 'evidence/s2-page.yml', Seen: 'evidence/s2-page.yml — `Status: archived`'})).join('\n'), /S3 pass: .*S2's/);
+  assert.match(problems(entry('S3', {Verdict: 'fail', Observed: 'the API answered 500'})).join('\n'), /it names no evidence file \| it has no `Seen` line/);
+  // A step that was not run records nothing as seen, so there is nothing to check.
+  for (const verdict of ['skipped', 'blocked', 'pending', 'not verified']) assert.deepEqual(problems(entry('S3', {Verdict: verdict, Reason: 'not observed — the body'})), []);
+  assert.deepEqual(problems(entry('S2', {Verdict: 'not verified', Reason: 'not observed — the request', Evidence: 'evidence/s2-page.yml', Seen: 'evidence/s2-request-body.json — `x`'})), []);
+  // Several entries in one addition are each checked, and the last for a step is its result.
+  assert.deepEqual(problems(`${guess}\n${good}`), []);
+  assert.equal(problems(`${good}\n${entry('S3', {Verdict: 'pass', Evidence: 'evidence/s3-response.json', Seen: 'evidence/s3-response.json — `"state": "shipped"`'})}`).length, 1);
+  assert.deepEqual(problems(`# Step Results: t\n\n${entry('S3', {Verdict: 'pass', Evidence: 'evidence/s3-response.json', Seen: 'evidence/s3-response.json — `"state": "archived"`'})}`), []);
+  // Nothing is written, and a run with no results file yet is checked the same.
+  assert.equal(fs.readFileSync(path.join(dir, 'step-results.md'), 'utf8').includes('S2'), false);
+  fs.rmSync(path.join(dir, 'step-results.md'));
+  assert.deepEqual(problems(good), []);
+  assert.equal(problems(guess).length, 1);
+  done();
 });
 
 test('without a plan the evidence is still checked', () => {
