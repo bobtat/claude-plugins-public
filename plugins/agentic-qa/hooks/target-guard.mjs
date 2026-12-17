@@ -11,6 +11,7 @@ const PLUGIN_AGENT = 'agentic-qa:';
 const EXECUTOR = 'agentic-qa:step-executor';
 const RUNNER = 'agentic-qa:qa-runner';
 const REPORTER = 'agentic-qa:qa-reporter';
+const VERIFIER = 'agentic-qa:step-verifier';
 const NETWORK_RESTRICTED = new Set([
   'agentic-qa:behavior-coverage-critic',
   'agentic-qa:step-plan-critic',
@@ -224,7 +225,8 @@ const HEREDOC = /^<<(-?)[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-
 // On a word, `dynamic` marks an expansion that can change it at run time, `split`
 // one that is unquoted and so can become several words, and `glob` and `brace`
 // an unquoted pattern character the shell would expand. On a command, `next` is
-// the operator that follows it and `sub` marks one inside a substitution.
+// the operator that follows it, `sub` marks one inside a substitution, and `heredoc`
+// one that is fed a heredoc's body.
 export function parseShell(src) {
   const commands = [];
   const stack = [{words: [], word: null}];
@@ -348,6 +350,7 @@ export function parseShell(src) {
       }
       if (stack.length > 1) throw new Error('a heredoc inside a substitution');
       heredocs.push({tag: m[2] ?? m[3], stripTabs: m[1] === '-'});
+      f.words.heredoc = true;
       i += m[0].length;
       continue;
     }
@@ -725,6 +728,8 @@ function fileUses(name, args, uses) {
 }
 
 const RUN_NAME = /^walkthrough-[A-Za-z0-9][A-Za-z0-9-]*$/;
+// Written by the scripts that check a run and by the verifier, about the executor's work.
+const CHECK_FILES = new Set(['browser-actions.md', 'evidence-check.md', 'verification.md']);
 const OUT_OF_PLACE = 'Send it once more writing only inside the run\'s working directory, by a path written out in full';
 
 // Follows links in the part of a path that exists, so one planted earlier cannot
@@ -776,6 +781,23 @@ export function makePlace({cwd, home = os.homedir(), env = process.env, lib = pa
   let base = [cwd];
   let current = base;
   let moved = false;
+  // The run directory a path is in, if it is in one: the nearest directory above it
+  // that holds the two files Intake and the planner leave.
+  const runOf = abs => {
+    for (let dir = abs, depth = 0; depth < 64; depth++) {
+      if (exists(lib.join(dir, 'intake.md')) && exists(lib.join(dir, 'step-plan.md'))) return dir;
+      const parent = lib.dirname(dir);
+      if (parent === dir) return null;
+      dir = parent;
+    }
+    return null;
+  };
+  const inRun = abs => runOf(abs) !== null;
+  const evidence = abs => {
+    const run = runOf(abs);
+    return run !== null && abs !== run && lib.relative(run, abs).split(/[/\\]/)[0].toLowerCase() === 'evidence';
+  };
+  const inOutputs = abs => outputs.some(output => inside(output, abs) || inside(real(output, lib), abs));
   return {
     resolve: text => current.map(dir => real(lib.resolve(dir, native(text)), lib)),
     cd(text, first) {
@@ -793,12 +815,20 @@ export function makePlace({cwd, home = os.homedir(), env = process.env, lib = pa
     // so the path is read from where the session is, whatever an earlier cd did.
     // The server's own setting climbs out of CLAUDE_PLUGIN_DATA, so that one is named when it is known.
     output: outputs.at(-1),
+    // A file of the run as a tool saved it: in the run's evidence folder, or in
+    // Playwright's output directory, where the server writes and the executor copies from.
+    kept: abs => inOutputs(abs) || evidence(abs),
+    evidence,
+    inRun,
+    // The server's own log of the calls it ran, kept in a folder of the output directory.
+    record: abs => inOutputs(abs) && abs.split(/[/\\]/).some(part => /^session-\d+$/.test(part)),
+    // What the scripts that check a run write there, and the verifier's findings.
+    checked: abs => CHECK_FILES.has(lib.basename(abs).toLowerCase()) && inRun(lib.dirname(abs)),
     inOutput(text) {
       // Links are followed on both sides: one inside the directory must not make
       // somewhere else part of it, and a home that is itself a link must not put the
       // directory outside itself.
-      const abs = real(lib.resolve(cwd, native(text)), lib);
-      return outputs.some(output => inside(output, abs) || inside(real(output, lib), abs));
+      return inOutputs(real(lib.resolve(cwd, native(text)), lib));
     },
     writable(abs) {
       if (outputs.some(output => inside(output, abs))) return true;
@@ -806,13 +836,7 @@ export function makePlace({cwd, home = os.homedir(), env = process.env, lib = pa
       // there yet. For it a run directory is known by its name, anywhere but inside
       // the project, where a new directory could be picked up by a test runner.
       if (named && abs.split(/[/\\]/).some(part => RUN_NAME.test(part)) && !(project && inside(real(lib.resolve(project), lib), abs))) return true;
-      for (let dir = abs, depth = 0; depth < 64; depth++) {
-        if (exists(lib.join(dir, 'intake.md')) && exists(lib.join(dir, 'step-plan.md'))) return true;
-        const parent = lib.dirname(dir);
-        if (parent === dir) return false;
-        dir = parent;
-      }
-      return false;
+      return inRun(abs);
     },
   };
 }
@@ -938,6 +962,34 @@ function checkGit(args, uses) {
   return ok ? null : spellOut(`git ${words.join(' ')} is not one of the forms this agent may run`, `Send it once more as one of: ${GIT_FORMS}`);
 }
 
+const SAVE_IT = 'Save it with the tool that read it, as the Evidence section of agentic-qa:step-execution shows: a browser tool\'s filename and cp, or the command\'s own output through tee. If no tool read it, the step has no evidence file and its verdict is not verified, with Reason: not observed';
+
+// Evidence is what a tool returned, so nothing the executor typed may become a file
+// of it. A user reported a run whose entries held guesses, and a check that looks for
+// an entry's quote in its evidence file proves nothing if the executor can write the
+// file as well as the quote. A file reaches the evidence folder, or Playwright's
+// output directory that files are copied from, only as the output of a command or as
+// a copy of something no agent of the run wrote. Typed text has three ways in: echo
+// or printf, a heredoc, and a copy of a file written elsewhere in the run's working
+// directory. Each is refused. What a filter in the middle of a pipe does is not
+// judged: masking needs sed and jq there, and this closes the easy way, not every way.
+function checkTyped(stages, place) {
+  const all = stages.flatMap(stage => stage.uses);
+  const record = all.find(use => use.writes && use.abs.some(place.record));
+  if (record) return `"${record.text}" is the browser's own record of the calls it ran, which the executor does not write, move or delete`;
+  const checked = all.find(use => use.writes && use.abs.some(place.checked));
+  if (checked) return `"${checked.text}" is written by the scripts that check a run and by the verifier, never by the executor`;
+  const kept = stages.flatMap(stage => stage.name === 'rm' || stage.name === 'mkdir' ? [] : stage.uses.filter(use => use.writes && use.abs.some(place.kept)))[0];
+  if (!kept) return null;
+  const reads = stage => stage.name === 'mv' ? stage.uses.slice(0, -1) : stage.uses.filter(use => !use.writes);
+  const typed = stages.some(stage => stage.heredoc) ? 'a heredoc, which is text typed into the command'
+    : stages[0].name === 'echo' || stages[0].name === 'printf' ? `${stages[0].name}, which prints what was typed into the command` : null;
+  // curl may send a file of the run as a request's body. What it prints is still the response.
+  const own = typed ? null : stages.filter(stage => stage.name !== 'curl').flatMap(reads).find(use => use.abs.some(abs => place.inRun(abs) && !place.evidence(abs)));
+  if (!typed && !own) return null;
+  return spellOut(`"${kept.text}" would be written from ${typed ?? `"${own.text}", a file of the run that no tool saved`}: an evidence file is what a tool returned, never what the executor wrote`, SAVE_IT);
+}
+
 // Waiting on a signal file is the one loop any agent here needs, so it is accepted
 // in exactly this form and no other loop is.
 const WAIT_LOOP = /^until \[ -f (?:"[^"$`\\\n]+"|'[^'\n]+'|[^\s"'$`\;&|<>()]+) \]; do sleep \d{1,3}; done(?:[ \t]*(?:;|&&|\n)\s*(?=\S)|$)/;
@@ -946,7 +998,7 @@ const WAIT_LOOP = /^until \[ -f (?:"[^"$`\\\n]+"|'[^'\n]+'|[^\s"'$`\;&|<>()]+) \
 // test. qa-runner runs the same list, plus gh and git for reading and the wait. It
 // reads the settings files, which it has to copy into intake.md, and so may name
 // them where it only reads.
-const EXECUTOR_PROFILE = {programs: EXECUTOR_COMMANDS, listed: true, handlers: {}, readable: () => false, wait: false, who: 'the executor'};
+const EXECUTOR_PROFILE = {programs: EXECUTOR_COMMANDS, listed: true, handlers: {}, readable: () => false, wait: false, who: 'the executor', typed: true};
 export const RUNNER_COMMANDS = new Set([...EXECUTOR_COMMANDS, 'gh', 'git']);
 const RUNNER_PROFILE = {
   programs: RUNNER_COMMANDS, listed: false, handlers: {gh: checkGh, git: checkGit}, wait: true, who: 'qa-runner',
@@ -959,6 +1011,9 @@ const RUNNER_PROFILE = {
 // is protected as a whole. So it is allowed by being exactly this file, and only as
 // what `node` is asked to run.
 export const RENDERER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'qa-reporting', 'scripts', 'render-report.mjs');
+// The script the verifier runs first: it gathers the browser's record of the run and
+// checks each entry's quotes. Allowed the same way, as exactly this file.
+export const COLLECTOR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'step-verification', 'scripts', 'collect-record.mjs');
 
 function isRenderer(text, renderer) {
   if (!text || !path.isAbsolute(text)) return false;
@@ -986,6 +1041,17 @@ function checkRendererCall(args, uses, renderer) {
   return null;
 }
 
+function checkCollectorCall(args, uses, collector) {
+  if (args.some(word => word.dynamic || word.glob || word.brace)) return spellOut('node must be given the script and the working directory as literal paths');
+  if (args.length !== 2 || !isRenderer(args[0].text, collector) || args[1].text.startsWith('-')) {
+    return spellOut('node runs one thing for the verifier: this plugin\'s collect-record.mjs, by its full path, with the working directory after it',
+      'Send it once more as: node "<the step-verification skill\'s base directory>/scripts/collect-record.mjs" "<working directory>"');
+  }
+  // It writes its two files into that directory, which therefore has to be a run's.
+  uses.push({text: path.join(args[1].text, 'evidence-check.md'), writes: true});
+  return null;
+}
+
 // The evidence folder goes to a report destination whole. A directory copied whole
 // has to be inside a run directory itself, which is what marking the source as
 // written checks: cp -r of anything else would carry it to wherever reports go.
@@ -1004,11 +1070,28 @@ const reporterProfile = renderer => ({
   handlers: {node: (args, uses) => checkRendererCall(args, uses, renderer), cp: checkReporterCp},
 });
 
+// The verifier reads a finished run and writes what it found. It changes nothing the
+// executor left: a check that could edit the evidence, the results or the plan would
+// be checking its own work. So its programs only read, node runs the one script, and
+// the only files it writes are its findings and a signal file.
+export const VERIFIER_COMMANDS = new Set(['basename', 'cat', 'cd', 'cut', 'date', 'dirname', 'echo', 'false', 'grep', 'head', 'jq', 'ls', 'node', 'printf', 'pwd', 'sed', 'sort', 'tail', 'test', 'tr', 'true', 'uniq', 'wc', '[']);
+const verifierWrites = (abs, place) => {
+  const name = path.basename(abs).toLowerCase();
+  const folder = path.basename(path.dirname(abs)).toLowerCase();
+  return (name === 'verification.md' || name === 'evidence-check.md' || folder === 'signals') && place.inRun(path.dirname(abs));
+};
+const verifierProfile = collector => ({
+  programs: VERIFIER_COMMANDS, listed: false, wait: false, who: 'the verifier', readable: () => false,
+  handlers: {node: (args, uses) => checkCollectorCall(args, uses, collector)},
+  writes: verifierWrites, writesWhat: 'verification.md and a signal file, in the run\'s working directory',
+});
+
 // `place` says where the command runs, and turns on the rules about where it may
 // write. The hook always passes one. Without it only the text is judged.
 export const checkExecutorBash = (command, settings, env = process.env, place = null) => checkHeldBash(command, settings, env, place, EXECUTOR_PROFILE);
 export const checkRunnerBash = (command, settings, env = process.env, place = null) => checkHeldBash(command, settings, env, place, RUNNER_PROFILE);
 export const checkReporterBash = (command, settings, env = process.env, place = null, renderer = RENDERER) => checkHeldBash(command, settings, env, place, reporterProfile(renderer));
+export const checkVerifierBash = (command, settings, env = process.env, place = null, collector = COLLECTOR) => checkHeldBash(command, settings, env, place, verifierProfile(collector));
 
 function checkHeldBash(command, settings, env, place, profile) {
   if (profile.wait) {
@@ -1030,6 +1113,7 @@ function checkHeldBash(command, settings, env, place, profile) {
   }
   const extra = new Set(profile.listed ? settings.allowed_commands : []);
   const first = commands.find(raw => !raw.sub);
+  let pipe = [];
   for (const raw of commands) {
     const uses = [];
     let words;
@@ -1102,6 +1186,19 @@ function checkHeldBash(command, settings, env, place, profile) {
     for (const use of uses) {
       const reason = checkUse(use, name, place, profile.readable);
       if (reason) return reason;
+      if (use.writes && profile.writes && place && !DEVICES.has(use.text) && !place.resolve(use.text).every(abs => profile.writes(abs, place))) {
+        return `${profile.who} would write "${use.text}", and writes only ${profile.writesWhat}`;
+      }
+    }
+    // A pipe is judged whole, once its last command has been read: what is written at
+    // its end came from what started it.
+    if (profile.typed && place && !raw.sub) {
+      pipe.push({name, heredoc: Boolean(raw.heredoc) || raw.some(word => word.redirect && word.text === '<<<'), uses: uses.map(use => ({...use, abs: place.resolve(use.text)}))});
+      if (raw.next !== '|') {
+        const reason = checkTyped(pipe, place);
+        if (reason) return reason;
+        pipe = [];
+      }
     }
     if (place && !raw.sub && raw.next !== '&&') place.endChain();
   }
@@ -1171,14 +1268,22 @@ export function decide(input, settings, env = process.env) {
   const named = agent === RUNNER || CRITICS.has(agent) || agent === REPORTER;
   // A report destination can be anywhere a person chose, the project included. What
   // makes it a place the reporter may write is that its folder is named for the run.
-  const place = (agent === EXECUTOR || named) && input.cwd
+  const place = (agent === EXECUTOR || agent === VERIFIER || named) && input.cwd
     ? makePlace({cwd: input.cwd, env, named, project: agent === REPORTER ? null : env.CLAUDE_PROJECT_DIR || input.cwd}) : null;
   if (tool === 'Write' || tool === 'Edit' || tool === 'NotebookEdit') {
     const file = args.file_path ?? args.notebook_path ?? '';
     const reason = checkFileTool(file);
     if (reason || !place) return reason;
-    return place.resolve(file).every(place.writable) ? null
-      : spellOut(`${tool} would write "${file}", which is outside the run's working directory`, OUT_OF_PLACE);
+    const to = place.resolve(file);
+    if (!to.every(place.writable)) return spellOut(`${tool} would write "${file}", which is outside the run's working directory`, OUT_OF_PLACE);
+    if (agent === VERIFIER && !to.every(abs => verifierWrites(abs, place))) return `the verifier would write "${file}", and writes only verification.md and a signal file, in the run's working directory`;
+    if (agent !== EXECUTOR) return null;
+    // A file tool writes what the executor typed, which is never evidence.
+    if (to.some(place.record)) return `"${file}" is the browser's own record of the calls it ran, which the executor does not write`;
+    if (to.some(place.checked)) return `"${file}" is written by the scripts that check a run and by the verifier, never by the executor`;
+    return to.some(place.kept)
+      ? spellOut(`${tool} would write "${file}" from what the executor typed: an evidence file is what a tool returned, never what the executor wrote`, SAVE_IT)
+      : null;
   }
   // A plugin agent spawns only this plugin's agents: any other type is outside this guard.
   if (tool === 'Agent') {
@@ -1192,6 +1297,7 @@ export function decide(input, settings, env = process.env) {
   }
   if (agent === RUNNER) return tool === 'Bash' ? checkRunnerBash(args.command ?? '', settings, env, place) : null;
   if (agent === REPORTER) return tool === 'Bash' ? checkReporterBash(args.command ?? '', settings, env, place) : null;
+  if (agent === VERIFIER) return tool === 'Bash' ? checkVerifierBash(args.command ?? '', settings, env, place) : null;
   if (agent !== EXECUTOR) return null;
   if (tool === 'Bash') return checkExecutorBash(args.command ?? '', settings, env, place) ?? checkResponseMask(args.command ?? '');
   if (String(tool).startsWith(PLAYWRIGHT) && tool !== `${PLAYWRIGHT}browser_navigate`) return checkBrowserCall(tool.slice(PLAYWRIGHT.length), args, place);
