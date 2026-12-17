@@ -527,6 +527,49 @@ test('PR 17 second review: a form filled, and text typed with submit, are held a
   made.done();
 });
 
+test('PR 17 third review: a line break typed slowly, or pressed as a key, is Enter', () => {
+  const page = active => `- main [ref=e1]:\n  - generic [ref=e5]:\n    - textbox "Confirm name"${active === 'e6' ? ' [active]' : ''} [ref=e6]\n    - button "Delete account" [ref=e7]\n  - generic [ref=e8]:\n    - searchbox "Search"${active === 'e9' ? ' [active]' : ''} [ref=e9]\n    - button "Search" [ref=e10]\n`;
+  let made = layout();
+  assert.equal(made.add(TITLE), null);
+  made.past(S1_DONE);
+  // Before a page of this run's is logged, nothing says what form the field is in.
+  const early = made.send('browser_type', {target: 'e6', text: 'x\n', slowly: true});
+  assert.match(early, /browser_type with a line break typed `slowly` on "e6" was not sent: it presses Enter in the field.*cannot tell which page that is on/);
+  assert.match(nextStep(early), /Send it once more without `slowly`, which fills the text in and presses no key, or without the line break/);
+  made.show(page());
+
+  // Typed key by key, a line break is the Enter key, wherever in the text it comes.
+  for (const text of ['x\n', 'x\r', 'a\nb', '\r\n']) {
+    assert.match(made.send('browser_type', {target: 'e6', text, slowly: true}), /browser_type with a line break typed `slowly` in a text field, which sends its form as a click on button "Delete account" \(as the page names it\) was not sent.*no step is open for it/, JSON.stringify(text));
+  }
+  assert.match(made.send('browser_type', {target: 'e6', text: 'x\n', slowly: 'true'}), /sends its form as a click on button "Delete account"/);
+  assert.match(made.send('browser_type', {target: 'getByLabel("Confirm name")', text: 'x\n', slowly: true}), /could not find the field, because it is not a reference/);
+  // Filled in at once, the same text presses no key. Typed slowly without a line break, nor does it.
+  assert.equal(made.send('browser_type', {target: 'e6', text: 'x\n'}, {pageless: true}), null);
+  assert.equal(made.send('browser_type', {target: 'e6', text: 'x\n', slowly: false}, {pageless: true}), null);
+  assert.equal(made.send('browser_type', {target: 'e6', text: 'x y\tz', slowly: true}), null);
+  // A form whose button sends nothing away is searched this way as with Enter.
+  assert.equal(made.send('browser_type', {target: 'e9', text: 'abc\n', slowly: true}), null);
+
+  // The browser presses Enter for a key named by a line break, alone or in a chord.
+  made.show(page('e6'));
+  for (const key of ['\n', '\r', 'Shift+\n']) {
+    assert.match(made.key(key), /browser_press_key .*Enter \(given as a line break\) in a text field, which sends its form as a click on button "Delete account" \(as the page names it\) was not sent.*no step is open for it/, JSON.stringify(key));
+  }
+  made.show(page('e9'));
+  assert.equal(made.key('\n'), null);
+  made.done();
+
+  // The step whose Action is to send the form sends it either way.
+  made = layout(PLAN({s3: {action: 'type the name and send it with button "Delete account"', actsOn: 'none — the account of the test login'}}));
+  assert.equal(made.add(TITLE), null);
+  made.past(S1_DONE);
+  made.show(page('e6'));
+  assert.equal(made.add(PENDING('- **Authorization:** pre-authorized (contained)')), null);
+  assert.equal(made.send('browser_type', {target: 'e6', text: 'x\n', slowly: true}), null);
+  made.done();
+});
+
 test('a record is known by its whole name', () => {
   assert.equal(whole('row "Order 77 Delete"', 'Order 7'), false);
   assert.equal(whole('row "Order 7 Delete"', 'order 7'), true);

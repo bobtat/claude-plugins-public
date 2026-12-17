@@ -671,6 +671,8 @@ const CHANGES_PAGE = new Set([...MOVES_FOCUS, 'browser_hover']);
 // Keys that move within a menu or a list and leave it open.
 const MOVES_WITHIN = /^(Arrow(Up|Down|Left|Right)|Home|End|PageUp|PageDown)$/i;
 // The last key of a chord is the one that is pressed: Shift+Enter is Enter.
+// The browser takes a line break for a key name too, and presses Enter for it.
+const ENTERS = /[\n\r]/;
 const pressedIn = key => String(key ?? '') === ' ' || String(key ?? '').endsWith('+ ') ? ' ' : String(key ?? '').split('+').at(-1);
 
 // Enter in a text field sends the field's form, which is a click on the form's own
@@ -695,7 +697,7 @@ export function checkKey(args, context) {
   const {state, outputs, output} = context;
   const run = state?.run ?? null;
   const pressed = pressedIn(args.key);
-  if (!/^(enter|numpadenter|space| )$/i.test(pressed)) {
+  if (!/^(enter|numpadenter|space| )$/i.test(pressed) && !ENTERS.test(pressed)) {
     if (!state?.chain) return {};
     const clear = {state: {...state, chain: null}};
     if (!MOVES_WITHIN.test(pressed)) return clear;
@@ -705,7 +707,7 @@ export function checkKey(args, context) {
     const active = page.nodes.findLast(node => node.ref && node.active);
     return active ? checkClick({target: active.ref}, {...context, soft: true}) : clear;
   }
-  const call = `browser_press_key ${args.key === ' ' ? 'Space' : args.key}`;
+  const call = `browser_press_key ${args.key === ' ' ? 'Space' : String(args.key).replace(ENTERS, 'Enter (given as a line break)')}`;
   const page = run ? readPage(outputs, path.basename(run), state.calls) : null;
   const moved = page?.since.filter(one => MOVES_FOCUS.has(one.tool)) ?? [];
   const inField = at => formOf(page.nodes, at, context, `${call} in a text field, which sends its form as a click`);
@@ -733,8 +735,9 @@ const TOUCHES = new Set(['browser_hover', 'browser_type']);
 
 // Any other browser call. An option chosen from a list is held as a click on a
 // control of that name is, whichever tool chooses it, and so is a box ticked in a
-// form. Text typed with `submit` is Enter in that field. The rest are let through,
-// and keep what was opened for the open step only when they read, or touch something
+// form. Text typed with `submit` is Enter in that field, and so is a line break in
+// text typed `slowly`, which is pressed key by key. The rest are let through, and
+// keep what was opened for the open step only when they read, or touch something
 // that is part of it.
 export function checkOther(name, args, context) {
   let {state} = context;
@@ -760,17 +763,19 @@ export function checkOther(name, args, context) {
     }
     return state === context.state ? {} : {state};
   }
-  if (name === 'browser_type' && (args.submit === true || String(args.submit).toLowerCase() === 'true')) {
+  // Read as the server reads them: anything but nothing is a yes.
+  const enters = name !== 'browser_type' ? null : args.submit ? '`submit`' : args.slowly && ENTERS.test(String(args.text ?? '')) ? 'a line break typed `slowly`' : null;
+  if (enters) {
     const run = state?.run ?? null;
     const page = run ? readPage(outputs, path.basename(run), state.calls) : null;
     const found = page ? resolve(page.nodes, target) : null;
     if (!page || found.problem) {
       return {refuse: {
-        reason: `browser_type with \`submit\` on "${short(target)}" was not sent: it presses Enter in the field, which sends the field's form, and the guard ${page ? `could not find the field, because ${found.problem}` : 'cannot tell which page that is on'}`,
-        hint: `Send it once more without \`submit\`. Then save the page with ${SAVE_PAGE(output, run ? path.basename(run) : '<run>')}, and click the form's own button by the reference that page gives it`,
+        reason: `browser_type with ${enters} on "${short(target)}" was not sent: it presses Enter in the field, which sends the field's form, and the guard ${page ? `could not find the field, because ${found.problem}` : 'cannot tell which page that is on'}`,
+        hint: `Send it once more without ${args.submit ? '`submit`' : '`slowly`, which fills the text in and presses no key, or without the line break'}. Then save the page with ${SAVE_PAGE(output, run ? path.basename(run) : '<run>')}, and click the form's own button by the reference that page gives it`,
       }};
     }
-    const sent = formOf(page.nodes, found.at, {...context, state}, 'browser_type with `submit` in a text field, which sends its form as a click');
+    const sent = formOf(page.nodes, found.at, {...context, state}, `browser_type with ${enters} in a text field, which sends its form as a click`);
     if (sent.refuse) return sent;
     if (sent.state) state = sent.state;
   }
