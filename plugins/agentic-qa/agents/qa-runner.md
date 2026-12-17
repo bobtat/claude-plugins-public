@@ -41,7 +41,7 @@ Keep every agent ID your spawns return — resuming an agent by its ID is the on
 A hook holds your `Bash` to a list, because you are the first agent to read the ticket and the docs, which anyone may have written:
 
 - The executor's file and text tools: `cat`, `grep`, `jq`, `sed`, `head`, `tail`, `cut`, `tr`, `wc`, `ls`, `mkdir`, `cp`, `mv`, `rm`, `touch`, `tee`, `date`, `echo`, `printf`, `test`, `sleep`.
-- `curl -q` to an allowed host, with no `-L`, and only to read: `GET` or `HEAD`, to an address that does not say it acts. A request that changes something is a step of the plan, and the executor sends it.
+- `curl -q` to an allowed host, with no `-L`, and only to read: `GET` or `HEAD`, with the address written out, no variable in its host or path, and not an address that names an act on a record, such as `/orders/7/delete`. A page whose address only holds such a word, `/checkout`, is read like any other. A request that changes something is a step of the plan, and the executor sends it.
 - `gh` to read: `gh issue view`, `gh issue list`, `gh pr view`, `gh pr list`, `gh pr diff`, `gh pr checks`, `gh search prs`, `gh search issues`, `gh repo view`. Nothing that posts, edits or merges, and no `gh api`.
 - `git` in three forms: `git ls-files --error-unmatch <file>`, `git merge-base --is-ancestor <commit> <commit>`, `git rev-parse <ref>`, each optionally after `-C <directory>`.
 - The wait on a signal file, written exactly as `until [ -f <path> ]; do sleep 2; done`, alone or followed by `;` and commands from this list. No other loop, no `timeout`, no `bash -c`.

@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {checkEntries} from '../skills/qa-reporting/scripts/check-evidence.mjs';
-import {checkClick, checkKey, checkRequests, pendingProblems, readState, stateFile, writeState, writesSomething} from './click-check.mjs';
+import {checkClick, checkKey, checkOther, checkRequests, pendingProblems, readState, stateFile, withCall, writeState, writesSomething} from './click-check.mjs';
 
 const PLUGIN_AGENT = 'agentic-qa:';
 const EXECUTOR = 'agentic-qa:step-executor';
@@ -1732,6 +1732,12 @@ function checkBrowserCall(name, args, place) {
       `Send it once more with filename inside ${output}, named for this run and step, then copy the file into the run's evidence folder`);
   }
   const base = file.split(/[/\\]/).pop();
+  // The record an irreversible step acts on is saved as that record, or as the region
+  // of a page that is all one record's. A whole page says nothing of whose a control is.
+  if (name === 'browser_snapshot' && /-before\.[a-z0-9]+$/i.test(base) && (typeof args.target !== 'string' || !args.target.trim())) {
+    return spellOut(`browser_snapshot would save "${file}", the record a step acts on, with no target, which saves the whole page`,
+      'Send it once more with target set to the record\'s own element, such as getByRole("row", {name: "<its name>"}), or to the page\'s main region when the page is that one record\'s');
+  }
   // A login state is cookies. Under this one name nothing copies it into evidence.
   if (name === 'browser_storage_state') {
     return STORAGE_COPY.test(base) ? null : spellOut(`browser_storage_state would save "${file}", a login state, under a name that does not say it is one`,
@@ -1797,43 +1803,66 @@ export function decide(input, settings, env = process.env) {
     if (reason) return reason;
     // qa-runner reads the target to see that it answers. A request that changes
     // something is a step's, and the executor sends it, held to the plan.
-    const writes = SENT.flatMap(({method, urls}) => urls.filter(url => writesSomething(method, url.text)).map(url => `${method} ${url.text}`))[0];
+    const hidden = SENT.flatMap(({urls}) => urls).find(url => url.dynamic && /[$`]/.test(url.text.split(/[?#]/)[0]));
+    if (hidden) return spellOut(`curl would send a request to "${hidden.text}", with part of its address given by an expansion, so the guard cannot tell what it reaches`, 'Send it once more with the address written out in full');
+    const writes = SENT.flatMap(({method, urls}) => urls.filter(url => method === '?' || writesSomething(method, url.text)).map(url => `${method} ${url.text}`))[0];
     return writes ? `curl would send "${writes}", a request that changes something: qa-runner only reads the target, and a request that acts is a step of the plan, sent by the executor` : null;
   }
   if (agent === REPORTER) return tool === 'Bash' ? checkReporterBash(args.command ?? '', settings, env, place) : null;
   if (agent === VERIFIER) return tool === 'Bash' ? checkVerifierBash(args.command ?? '', settings, env, place) : null;
   if (agent !== EXECUTOR) return null;
-  // What the guard keeps between calls: the run the executor records in, and whether
-  // what is open on the page was opened from the record the open step acts on.
+  // What the guard keeps between calls: the run the executor records in, the browser
+  // calls it let through, and what has been clicked and sent for the step that is open.
   const kept = place ? stateFile(place.output, input.session_id) : null;
+  const refusal = refuse => refuse.hint ? spellOut(refuse.reason, refuse.hint, refuse.last ?? 'If it is refused again, end your turn with an ESCALATION saying what was refused') : refuse.reason;
   if (tool === 'Bash') {
     RECORDED.run = null;
     SENT.length = 0;
     const reason = checkExecutorBash(args.command ?? '', settings, env, place) ?? checkResponseMask(args.command ?? '');
     if (reason) return reason;
+    if (!kept) return null;
     // A request that changes something is the plan's own, as a click that deletes is.
-    const refuse = kept ? checkRequests(SENT, {state: readState(kept)}) : null;
-    if (refuse) return refuse.hint ? spellOut(refuse.reason, refuse.hint, refuse.last ?? 'If it is refused again, end your turn with an ESCALATION saying what was refused') : refuse.reason;
-    // A new entry closes whatever a click had opened: the next step starts from nothing.
-    if (RECORDED.run && kept) writeState(kept, {run: RECORDED.run, armed: false});
-    return null;
-  }
-  if (tool === `${PLAYWRIGHT}browser_click` || tool === `${PLAYWRIGHT}browser_press_key`) {
-    if (!place) return null;
     const state = readState(kept);
-    const context = {state, outputs: place.outputs, output: place.output};
-    const {refuse, state: next} = tool.endsWith('browser_click') ? checkClick(args, context) : checkKey(args, context);
-    // A refusal that says what to do next is not an escalation: the executor does that.
-    if (refuse) return refuse.hint ? spellOut(refuse.reason, refuse.hint, refuse.last ?? 'If it is refused again, end your turn with an ESCALATION saying what was refused') : refuse.reason;
-    if (next && next.armed !== state?.armed) writeState(kept, next);
+    const requests = checkRequests(SENT, {state});
+    if (requests.refuse) return refusal(requests.refuse);
+    // A new entry closes whatever was open: the next step starts from nothing.
+    if (RECORDED.run) writeState(kept, {...state, run: RECORDED.run, chain: null, spent: []});
+    else if (requests.spent.length) writeState(kept, {...state, spent: [...state.spent, ...requests.spent]});
     return null;
   }
-  // browser_tabs opens a tab on the url it is given, which is a navigation by another name.
-  if (tool === `${PLAYWRIGHT}browser_tabs`) return args.url === undefined || args.url === null || args.url === '' || args.url === 'about:blank' ? null : checkUrl(String(args.url), settings.allowed_hosts);
-  if (String(tool).startsWith(PLAYWRIGHT) && tool !== `${PLAYWRIGHT}browser_navigate`) return checkBrowserCall(tool.slice(PLAYWRIGHT.length), args, place);
-  if (args.url === 'about:blank') return null;
-  return checkUrl(args.url ?? '', settings.allowed_hosts);
+  if (!String(tool).startsWith(PLAYWRIGHT)) return args.url === 'about:blank' ? null : checkUrl(args.url ?? '', settings.allowed_hosts);
+  const name = tool.slice(PLAYWRIGHT.length);
+  let state = kept ? readState(kept) : null;
+  if (name === 'browser_click' || name === 'browser_press_key') {
+    if (place) {
+      const context = {state, outputs: place.outputs, output: place.output};
+      const {refuse, state: next} = name === 'browser_click' ? checkClick(args, context) : checkKey(args, context);
+      // A refusal that says what to do next is not an escalation: the executor does that.
+      if (refuse) return refusal(refuse);
+      if (next) state = next;
+    }
+  } else {
+    // browser_tabs opens a tab on the url it is given, which is a navigation by another name.
+    const reason = name === 'browser_navigate' ? (args.url === 'about:blank' ? null : checkUrl(args.url ?? '', settings.allowed_hosts))
+      : name === 'browser_tabs' && !(args.url === undefined || args.url === null || args.url === '' || args.url === 'about:blank') ? checkUrl(String(args.url), settings.allowed_hosts)
+        : name === 'browser_tabs' ? null : checkBrowserCall(name, args, place);
+    if (reason) return reason;
+    if (place) {
+      const {refuse, state: next} = checkOther(name, args, {state, outputs: place.outputs, output: place.output});
+      if (refuse) return refusal(refuse);
+      if (next) state = next;
+    }
+  }
+  if (kept) {
+    // The guard knows this run's page by the calls it let through. A page that is
+    // left takes with it whatever was opened on it for the open step.
+    if (LEAVES_PAGE.has(name)) state = {...state, chain: null};
+    writeState(kept, withCall(state, name, args));
+  }
+  return null;
 }
+
+const LEAVES_PAGE = new Set(['browser_navigate', 'browser_navigate_back', 'browser_tabs', 'browser_close']);
 
 export function nextStep(reason) {
   return isFormRefusal(reason)
