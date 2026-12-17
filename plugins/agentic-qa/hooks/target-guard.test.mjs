@@ -359,6 +359,55 @@ test('browser navigation', () => {
   assert.ok(decide({...nav('x'), tool_input: {}}, settings));
 });
 
+test('browser tools that save a file or show a request', () => {
+  const {run, home, out, project, done} = layout();
+  const env = {CLAUDE_PLUGIN_DATA: join(home, '.claude', 'plugins', 'data', 'agentic-qa')};
+  const call = (name, tool_input, agent = 'agentic-qa:step-executor') => decide({agent_type: agent, tool_name: `mcp__plugin_agentic-qa_playwright__${name}`, tool_input, cwd: project}, settings, env);
+  // A request is read a part at a time: read whole, it prints its headers.
+  assert.equal(call('browser_network_request', {index: 2, part: 'request-body'}), null);
+  assert.equal(call('browser_network_request', {index: 2, part: 'response-body', filename: `${out}/walkthrough-ABC-1-s3-response-body.json`}), null);
+  for (const input of [{index: 2}, {index: 2, part: 'request-headers'}, {index: 2, part: 'response-headers'}, {index: 2, part: ''}, {index: 2, part: ['request-body']}]) {
+    const reason = call('browser_network_request', input);
+    assert.match(reason ?? 'allowed', /prints the request's headers/, JSON.stringify(input));
+    assert.ok(isFormRefusal(reason));
+    assert.match(nextStep(reason), /once more with part set to "request-body" or "response-body"/);
+  }
+  // A file is saved in Playwright's output directory, by any spelling of it.
+  for (const name of ['browser_snapshot', 'browser_take_screenshot', 'browser_network_requests', 'browser_network_request', 'browser_console_messages', 'browser_storage_state']) {
+    const part = name === 'browser_network_request' ? {index: 1, part: 'request-body'} : {};
+    assert.equal(call(name, part), null, `${name} with no file`);
+    assert.equal(call(name, {...part, filename: `${out}/walkthrough-ABC-1-s3-page.yml`}), null, name);
+    assert.equal(call(name, {...part, filename: '../home/.cache/agentic-qa/playwright-output/walkthrough-ABC-1-s3-page.yml'}), null, `${name}, as the server spells it`);
+    // A bare name lands in the project, and the run directory is not one of the server's roots.
+    for (const filename of ['s3-page.yml', './evidence/s3-page.yml', `${project}/s3-page.yml`, `${run}/evidence/s3-page.yml`, `${out}/../../../project/s3-page.yml`, '/etc/cron.d/x']) {
+      const reason = call(name, {...part, filename});
+      assert.match(reason ?? 'allowed', /outside Playwright's output directory/, `${name} ${filename}`);
+      assert.ok(isFormRefusal(reason));
+      assert.ok(nextStep(reason).includes(`once more with filename inside ${path.resolve(out)}`), nextStep(reason));
+    }
+    assert.ok(call(name, {...part, filename: `${home}/.claude/agentic-qa.local.md`}), 'a protected name stays protected');
+    assert.ok(call(name, {...part, filename: 7}));
+  }
+  // A link out of the output directory does not make somewhere else part of it.
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(project, join(out, 'link'));
+    assert.match(call('browser_snapshot', {filename: `${out}/link/s3-page.yml`}) ?? 'allowed', /outside Playwright's output directory/);
+  }
+  // Tools that save nothing are not this check's business, and neither are other agents.
+  assert.equal(call('browser_click', {element: 'Save', target: 'e8'}), null);
+  assert.equal(call('browser_navigate_back', {}), null);
+  assert.equal(call('browser_snapshot', {filename: 's3-page.yml'}, 'general-purpose'), null);
+  assert.equal(call('browser_snapshot', {filename: 's3-page.yml'}, null), null, 'the main session');
+  // Navigation is still judged by its host.
+  assert.ok(call('browser_navigate', {url: 'https://evil.example.org/'}));
+  assert.equal(call('browser_navigate', {url: 'https://staging.example.com/x'}), null);
+  done();
+  const matcher = JSON.parse(fs.readFileSync(fileURLToPath(new URL('./hooks.json', import.meta.url)), 'utf8')).hooks.PreToolUse[0].matcher.split('|');
+  for (const name of ['browser_navigate', 'browser_snapshot', 'browser_take_screenshot', 'browser_network_requests', 'browser_network_request', 'browser_console_messages', 'browser_storage_state']) {
+    assert.ok(matcher.includes(`mcp__plugin_agentic-qa_playwright__${name}`), `the hook has to be called for ${name}`);
+  }
+});
+
 function runHook(input, env = {}) {
   const script = fileURLToPath(new URL('./target-guard.mjs', import.meta.url));
   return spawnSync(process.execPath, [script], {input, encoding: 'utf8', env: {...process.env, ...env}});

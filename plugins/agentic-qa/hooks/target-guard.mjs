@@ -18,6 +18,7 @@ const NETWORK_RESTRICTED = new Set([
 // The critics hold no Bash. Each writes one thing, its findings, into the run's
 // working directory, so that is the only place its file tools may write.
 const CRITICS = new Set(['agentic-qa:behavior-coverage-critic', 'agentic-qa:step-plan-critic']);
+const PLAYWRIGHT = 'mcp__plugin_agentic-qa_playwright__';
 const SHELL_KEYWORDS = new Set(['for', 'while', 'until', 'if', 'case', 'select', 'function', 'do', 'done', 'then', 'else', 'elif', 'fi', 'esac', '{', '}', '[[', '!', 'time']);
 const ALWAYS_ALLOWED_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 
@@ -787,6 +788,18 @@ export function makePlace({cwd, home = os.homedir(), env = process.env, lib = pa
       current = base;
       moved = false;
     },
+    // Playwright's output directory as a path to give back, and whether a path a
+    // browser tool was handed is inside it. A browser tool is not a shell command,
+    // so the path is read from where the session is, whatever an earlier cd did.
+    // The server's own setting climbs out of CLAUDE_PLUGIN_DATA, so that one is named when it is known.
+    output: outputs.at(-1),
+    inOutput(text) {
+      // Links are followed on both sides: one inside the directory must not make
+      // somewhere else part of it, and a home that is itself a link must not put the
+      // directory outside itself.
+      const abs = real(lib.resolve(cwd, native(text)), lib);
+      return outputs.some(output => inside(output, abs) || inside(real(output, lib), abs));
+    },
     writable(abs) {
       if (outputs.some(output => inside(output, abs))) return true;
       // qa-runner makes the run directory, so the two files that mark one are not
@@ -830,7 +843,9 @@ function unreadable(err) {
 // executor to mask held in two fixture runs of three. So its curl may print a body
 // only through this filter, exactly, and may not print headers at all.
 export const RESPONSE_MASK = 'walk(if type == "object" then with_entries(if (.key | test("token|secret|password|passwd|pwd|key|session|auth|jwt|otp|cookie|credential"; "i")) and (.value | type == "string") then .value = "<masked>" else . end) else . end)';
-const MASKED_CURL = `curl -q -sS -w '%{stderr}HTTP %{http_code}\\n' <options> <url> | jq '${RESPONSE_MASK}'`;
+// The status goes through the filter too, as a JSON value after the body, so that it
+// is in the evidence file and not only on the executor's screen.
+const MASKED_CURL = `curl -q -sS -w '\\n{"http_status": %{http_code}}\\n%{stderr}HTTP %{http_code}\\n' <options> <url> | jq '${RESPONSE_MASK}'`;
 const JQ_PLAIN_OPTIONS = new Set(['-c', '-C', '-M', '-S', '-e']);
 const sameFilter = text => text.replace(/\s+/g, ' ').trim() === RESPONSE_MASK;
 
@@ -1126,6 +1141,27 @@ function checkFileTool(file) {
   return protectedPath(realExisting(path.resolve(file)));
 }
 
+// The executor's browser tools that save a file or show a request. Two things can go
+// wrong in a call that is otherwise the plan's: a request read whole prints its
+// headers, where the cookie and the token are, into a transcript that is kept; and a
+// file saved under a bare name is written into the project, because the server reads a
+// relative name from the session's root. Both have a mechanical fix, so both are
+// refused as a matter of form.
+function checkBrowserCall(name, args, place) {
+  if (name === 'browser_network_request' && args.part !== 'request-body' && args.part !== 'response-body') {
+    return spellOut('browser_network_request without a body part prints the request\'s headers, which carry cookies and tokens, and what is printed is kept',
+      'Send it once more with part set to "request-body" or "response-body"');
+  }
+  const file = args.filename;
+  if (file === undefined || file === null || file === '') return null;
+  if (typeof file !== 'string') return `${name}'s filename must be a path`;
+  const direct = protectedPath(file);
+  if (direct) return direct;
+  if (!place || place.inOutput(file)) return null;
+  return spellOut(`${name} would save "${file}" outside Playwright's output directory: a bare name is written into the project, and the server refuses a path anywhere else`,
+    `Send it once more with filename inside ${place.output}, named for this run and step, then copy the file into the run's evidence folder`);
+}
+
 export function decide(input, settings, env = process.env) {
   const {agent_type: agent, tool_name: tool, tool_input: args = {}} = input;
   if (!agent?.startsWith(PLUGIN_AGENT)) return null;
@@ -1158,6 +1194,7 @@ export function decide(input, settings, env = process.env) {
   if (agent === REPORTER) return tool === 'Bash' ? checkReporterBash(args.command ?? '', settings, env, place) : null;
   if (agent !== EXECUTOR) return null;
   if (tool === 'Bash') return checkExecutorBash(args.command ?? '', settings, env, place) ?? checkResponseMask(args.command ?? '');
+  if (String(tool).startsWith(PLAYWRIGHT) && tool !== `${PLAYWRIGHT}browser_navigate`) return checkBrowserCall(tool.slice(PLAYWRIGHT.length), args, place);
   if (args.url === 'about:blank') return null;
   return checkUrl(args.url ?? '', settings.allowed_hosts);
 }
