@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {checkEntries} from '../skills/qa-reporting/scripts/check-evidence.mjs';
 
 const PLUGIN_AGENT = 'agentic-qa:';
 const EXECUTOR = 'agentic-qa:step-executor';
@@ -99,7 +100,8 @@ const unsafeDestination = word => word.dynamic || /[*?[\]{}]/.test(word.text);
 // step verified. What a command reaches is never in this set.
 const SPELL_OUT = 'Send it once more with every path spelled out in full: no variable, no glob, no unquoted expansion';
 const FORM_REFUSALS = new Map();
-const spellOut = (reason, hint = SPELL_OUT) => { FORM_REFUSALS.set(reason, hint); return reason; };
+const LAST_WORDS = new Map();
+const spellOut = (reason, hint = SPELL_OUT, last = null) => { FORM_REFUSALS.set(reason, hint); if (last) LAST_WORDS.set(reason, last); return reason; };
 export const isFormRefusal = reason => FORM_REFUSALS.has(reason);
 
 // Reads the two lists from a settings file's frontmatter. It is not a YAML parser:
@@ -226,7 +228,7 @@ const HEREDOC = /^<<(-?)[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-
 // one that is unquoted and so can become several words, and `glob` and `brace`
 // an unquoted pattern character the shell would expand. On a command, `next` is
 // the operator that follows it, `sub` marks one inside a substitution, and `heredoc`
-// one that is fed a heredoc's body.
+// one that is fed a heredoc's body, which is then its `body`.
 export function parseShell(src) {
   const commands = [];
   const stack = [{words: [], word: null}];
@@ -349,7 +351,7 @@ export function parseShell(src) {
         throw new Respell('a heredoc needs a plain quoted delimiter', 'Send it once more with the heredoc\'s delimiter quoted, as in <<\'ENTRY\', so that bash expands nothing in its body');
       }
       if (stack.length > 1) throw new Error('a heredoc inside a substitution');
-      heredocs.push({tag: m[2] ?? m[3], stripTabs: m[1] === '-'});
+      heredocs.push({tag: m[2] ?? m[3], stripTabs: m[1] === '-', words: f.words});
       f.words.heredoc = true;
       i += m[0].length;
       continue;
@@ -392,15 +394,20 @@ export function parseShell(src) {
 // delimiter, with leading tabs removed only for <<-. Nothing else is trimmed.
 function skipHeredocs(src, start, heredocs) {
   let i = start;
-  for (const {tag, stripTabs} of heredocs) {
+  for (const {tag, stripTabs, words} of heredocs) {
+    const body = [];
     for (;;) {
       if (i >= src.length) throw new Error('unterminated heredoc');
       let end = src.indexOf('\n', i);
       if (end < 0) end = src.length;
-      const line = src.slice(i, end);
+      const line = stripTabs ? src.slice(i, end).replace(/^\t+/, '') : src.slice(i, end);
       i = end + 1;
-      if ((stripTabs ? line.replace(/^\t+/, '') : line) === tag) break;
+      if (line === tag) break;
+      body.push(line);
     }
+    // What the command is fed, kept for the one command whose input is judged: an
+    // entry added to step-results.md.
+    if (words) words.body = `${words.body ?? ''}${body.join('\n')}\n`;
   }
   return i;
 }
@@ -422,7 +429,7 @@ function splitRedirects(raw) {
     // A here-string's operand is data, and `2>&1` names a descriptor.
     if (operator === '<<<') continue;
     if ((operator === '>&' || operator === '<&') && /^(\d+|-)$/.test(target.text) && !target.dynamic) continue;
-    redirects.push({target, writes: operator !== '<' && operator !== '<&'});
+    redirects.push({target, writes: operator !== '<' && operator !== '<&', append: operator === '>>' || operator === '&>>'});
   }
   return {words, redirects};
 }
@@ -535,7 +542,7 @@ function checkCurl(args, allowedHosts, uses) {
 // Reads a sed script the way sed does and accepts only s, p, d, q and n. GNU sed
 // can run programs through `e` and the `e` flag of `s`, and write files through
 // `w`, `W` and the `w` flag, and matching those by pattern kept missing forms.
-export function sedScriptAllowed(script) {
+export function sedScriptAllowed(script, found = null) {
   let i = 0;
   const skip = () => { while (/[\s;]/.test(script[i] ?? '')) i++; };
   const delimited = (delim, brackets) => {
@@ -582,7 +589,11 @@ export function sedScriptAllowed(script) {
     if (command === 's') {
       const delim = script[i++];
       if (!delim || /[\s\\]/.test(delim)) return false;
-      if (!delimited(delim, true) || !delimited(delim, false)) return false;
+      const start = i;
+      if (!delimited(delim, true)) return false;
+      const middle = i;
+      if (!delimited(delim, false)) return false;
+      found?.push({pattern: script.slice(start, middle - 1), replacement: script.slice(middle, i - 1)});
       while (/[gpiIMm0-9]/.test(script[i] ?? '')) i++;
     } else if (!/^[pdqn]$/.test(command ?? '')) {
       return false;
@@ -677,9 +688,11 @@ const writerOption = (name, text) => WRITER_OPTIONS[name].includes(text)
   || (/^-[A-Za-z]+$/.test(text) && [...text.slice(1)].every(letter => WRITER_OPTIONS[name].includes(`-${letter}`)))
   || (name === 'base64' && /^(-w\d+|--wrap=\d+)$/.test(text));
 
-// Options of grep and jq that take the words after them: how many, and whether the
-// last of those is a file.
+// Options that take the words after them: how many, and whether the last of those is
+// a file. Without these, the 200 of `head -n 200` is read as a file's name.
 const VALUE_OPTIONS = {
+  head: {'-n': [1, false], '-c': [1, false]}, tail: {'-n': [1, false], '-c': [1, false]},
+  cut: {'-d': [1, false], '-f': [1, false], '-c': [1, false], '-b': [1, false]},
   grep: {'-A': [1, false], '-B': [1, false], '-C': [1, false], '-m': [1, false], '-e': [1, false], '--regexp': [1, false], '-f': [1, true], '--file': [1, true]},
   jq: {'--arg': [2, false], '--argjson': [2, false], '--indent': [1, false], '-f': [1, true], '--from-file': [1, true], '--slurpfile': [2, true], '--rawfile': [2, true], '-L': [1, true]},
 };
@@ -692,7 +705,7 @@ function fileUses(name, args, uses) {
   if (DATA_ARGUMENTS.has(name)) return null;
   const files = [];
   const valued = VALUE_OPTIONS[name];
-  let pattern = !valued;
+  let pattern = name !== 'grep' && name !== 'jq';
   let options = true;
   for (let i = 0; i < args.length; i++) {
     const word = args[i];
@@ -728,6 +741,9 @@ function fileUses(name, args, uses) {
 }
 
 const RUN_NAME = /^walkthrough-[A-Za-z0-9][A-Za-z0-9-]*$/;
+const RESULTS_FILE = 'step-results.md';
+// A brief's storage state, copied into the output directory under the run's own name.
+const STORAGE_COPY = /^walkthrough-[A-Za-z0-9][A-Za-z0-9-]*-session\.json$/i;
 // Written by the scripts that check a run and by the verifier, about the executor's work.
 const CHECK_FILES = new Set(['browser-actions.md', 'evidence-check.md', 'verification.md']);
 const OUT_OF_PLACE = 'Send it once more writing only inside the run\'s working directory, by a path written out in full';
@@ -824,6 +840,12 @@ export function makePlace({cwd, home = os.homedir(), env = process.env, lib = pa
     record: abs => inOutputs(abs) && abs.split(/[/\\]/).some(part => /^session-\d+$/.test(part)),
     // What the scripts that check a run write there, and the verifier's findings.
     checked: abs => CHECK_FILES.has(lib.basename(abs).toLowerCase()) && inRun(lib.dirname(abs)),
+    // The executor's own account of the run, added to an entry at a time.
+    results: abs => lib.basename(abs).toLowerCase() === RESULTS_FILE && runOf(lib.dirname(abs)) === lib.dirname(abs),
+    // A file a browser tool saved: in the output directory, and neither the server's log
+    // nor a storage state, which is the one file the executor copies in there itself.
+    fromBrowser: abs => inOutputs(abs) && !abs.split(/[/\\]/).some(part => /^session-\d+$/.test(part)) && !STORAGE_COPY.test(lib.basename(abs)),
+    inOutputs,
     inOutput(text) {
       // Links are followed on both sides: one inside the directory must not make
       // somewhere else part of it, and a home that is itself a link must not put the
@@ -962,32 +984,138 @@ function checkGit(args, uses) {
   return ok ? null : spellOut(`git ${words.join(' ')} is not one of the forms this agent may run`, `Send it once more as one of: ${GIT_FORMS}`);
 }
 
-const SAVE_IT = 'Save it with the tool that read it, as the Evidence section of agentic-qa:step-execution shows: a browser tool\'s filename and cp, or the command\'s own output through tee. If no tool read it, the step has no evidence file and its verdict is not verified, with Reason: not observed';
+const SAVE_IT = 'Save it in one of the forms the Evidence section of agentic-qa:step-execution shows. A browser tool\'s file, with both paths written out in full: cp <output directory>/<run>-s<n>-<what> <working directory>/evidence/s<n>-<what>, or jq with the mask filter, or a sed that masks, reading that file. A response: curl through the mask filter into tee. A command\'s output: the program under test, from allowed_commands, into tee. If no tool read it, the step has no evidence file and its verdict is not verified, with Reason: not observed';
+const SAVE_IT_LAST = 'If a tool did read it and the command is refused again, end your turn with an ESCALATION saying what was refused';
+const APPEND_IT = 'Add the entry with: cat >> <working directory>/step-results.md <<\'ENTRY\', the entry, and ENTRY on a line of its own. One command that does nothing else, and never the Write or Edit tool: the file is added to and never written again';
+
+// Programs that print some of what they read and add nothing to it.
+const OMITS = new Set(['grep', 'head', 'tail', 'cut', 'sort', 'uniq']);
+const READS_A_SAVED_FILE = new Set(['cat', 'grep', 'head', 'tail', 'jq', 'sed']);
+
+// jq as it is allowed on the way into evidence: the mask, exactly, and nothing a
+// filter of the executor's own could put in.
+function jqMasks(words) {
+  const [filter] = words.filter(word => !JQ_PLAIN_OPTIONS.has(word.text));
+  return Boolean(filter) && !filter.dynamic && sameFilter(filter.text);
+}
+
+// sed as it is allowed there: every substitution puts in <masked>, and beside it only
+// what it matched, by a backreference or by text that is in its own pattern, as
+// s/"token": "[^"]*"/"token": "<masked>"/ repeats the field's name. p, d, q and n
+// leave lines out and add none. A sed that deletes what sits next to a mask can still
+// change what a line says; that is not judged.
+function sedMasks(words) {
+  const scripts = [];
+  const rest = [];
+  for (let i = 0; i < words.length; i++) {
+    if (words[i].dynamic) return false;
+    if (words[i].text === '-e') { if (!words[i + 1]) return false; scripts.push(words[++i].text); continue; }
+    if (words[i].text.startsWith('-') && words[i].text !== '-') continue;
+    rest.push(words[i].text);
+  }
+  if (!scripts.length) { if (!rest.length) return false; scripts.push(rest[0]); }
+  const plain = text => text.replace(/\\(.)/g, '$1');
+  return scripts.every(script => {
+    const found = [];
+    if (!sedScriptAllowed(script, found)) return false;
+    return found.every(({pattern, replacement}) => replacement.includes('<masked>')
+      && replacement.split(/<masked>|\\[1-9]|&/).every(text => plain(pattern).includes(plain(text))));
+  });
+}
+
+// Why a pipe may not write an evidence file, or null when it may. A file reaches a
+// run's evidence folder in one of four ways, each the output of a tool that read the
+// system under test: a file a browser tool saved, copied or masked from Playwright's
+// output directory; curl's response; what a program a person listed for this run
+// printed; and nothing else. On the way it passes only through the mask, through a
+// program that leaves lines out, and through tee.
+function notATool(stages, place) {
+  if (stages.some(stage => stage.heredoc)) return 'from a heredoc, which is text typed into the command';
+  const [first, ...rest] = stages;
+  const args = stage => stage.uses.filter(use => !use.redirect);
+  const sources = stage => stage.name === 'cp' || stage.name === 'mv' ? args(stage).slice(0, -1) : stage.uses.filter(use => !use.writes);
+  const saved = use => use.abs.every(place.fromBrowser);
+  const masks = stage => stage.name === 'jq' ? jqMasks(stage.words) : stage.name !== 'sed' || sedMasks(stage.words);
+  const notMask = stage => `through ${stage.name === 'jq' ? 'a jq filter that is not the mask filter' : 'a sed that puts in more than <masked>'}, which can change what the tool returned`;
+  // A file already in evidence may be masked where it is, and only masked.
+  if (first.name === 'sed' && args(first).length && args(first).every(use => use.writes && use.abs.every(place.evidence))) {
+    return rest.length ? `through ${rest[0].name}, after a sed that edits in place` : masks(first) ? null : notMask(first);
+  }
+  if (first.name === 'cp' || first.name === 'mv') {
+    const other = sources(first).find(use => !saved(use));
+    if (other || !sources(first).length) return `from "${other?.text ?? first.name}", which is not a file a browser tool saved in Playwright's output directory`;
+    if (rest.length) return `through ${rest[0].name}, after a copy`;
+    return null;
+  }
+  if (READS_A_SAVED_FILE.has(first.name)) {
+    const read = sources(first);
+    const other = read.find(use => !saved(use));
+    if (other) return `from "${other.text}", which is not a file a browser tool saved in Playwright's output directory`;
+    if (!read.length) return `from ${first.name} with no file a browser tool saved to read`;
+    if (!masks(first)) return notMask(first);
+  } else if (first.name === 'echo' || first.name === 'printf') {
+    return `from ${first.name}, which prints what was typed into the command`;
+  } else if (first.name !== 'curl' && !first.listed) {
+    return `from ${first.name}, which is neither curl nor a program allowed_commands lists for this run, so what it prints is not a reading of the system under test`;
+  }
+  for (const stage of rest) {
+    if (stage.name === 'tee') continue;
+    if (stage.name !== 'jq' && stage.name !== 'sed' && !OMITS.has(stage.name)) return `through ${stage.name}, which can change what the tool returned`;
+    if (stage.uses.some(use => !use.writes)) return `through ${stage.name} reading "${stage.uses.find(use => !use.writes).text}" as well as what the tool returned`;
+    if (!masks(stage)) return notMask(stage);
+  }
+  return null;
+}
+
+// An entry is checked as it is recorded. A user reported a run whose entries held
+// guesses, and the check that looks for an entry's quote in its evidence used to run
+// when the report was rendered, when the page was gone and nothing could be read
+// again. Now an entry that says a step ran is added only if the files it cites are
+// the step's own, exist, and hold what it quotes. The executor still has the page in
+// front of it, so it can read what it did not, or record the step as not verified.
+function checkRecording(stages, use) {
+  const [stage] = stages;
+  if (stages.length !== 1 || stage.name !== 'cat' || typeof stage.body !== 'string' || stage.uses.length !== 1 || !use.append) {
+    return spellOut(`"${use.text}" is the record of the run: an entry is added to it by one command, and nothing in it is rewritten or removed`, APPEND_IT);
+  }
+  const unbacked = use.abs.flatMap(abs => checkEntries(abs.replace(/[/\\][^/\\]*$/, ''), stage.body));
+  if (!unbacked.length) return null;
+  const said = [...new Set(unbacked.flatMap(step => step.problems.map(problem => `${step.step}, recorded as ${step.verdict}: ${problem}`)))];
+  return spellOut(`the entry was not added to "${use.text}", because what it records as seen is not in the step's own evidence — ${said.join('; ')}`,
+    'Nothing was recorded. If the step\'s result can still be read, read it now with the tool that reads it, save it as the Evidence section of agentic-qa:step-execution shows, and add the entry with each Seen quote copied from its file. If it cannot be read, add the entry with Verdict: not verified and Reason: not observed — <what was not read>, keeping only the Seen lines whose quotes are in their files',
+    'Do not send the same entry again, and do not escalate for this: a step that was not read is not verified, which is a result');
+}
 
 // Evidence is what a tool returned, so nothing the executor typed may become a file
 // of it. A user reported a run whose entries held guesses, and a check that looks for
 // an entry's quote in its evidence file proves nothing if the executor can write the
-// file as well as the quote. A file reaches the evidence folder, or Playwright's
-// output directory that files are copied from, only as the output of a command or as
-// a copy of something no agent of the run wrote. Typed text has three ways in: echo
-// or printf, a heredoc, and a copy of a file written elsewhere in the run's working
-// directory. Each is refused. What a filter in the middle of a pipe does is not
-// judged: masking needs sed and jq there, and this closes the easy way, not every way.
+// file as well as the quote. This began as a list of the ways typed text gets in, a
+// heredoc, echo, a copy of the run's own notes, and a list of what is refused keeps
+// missing forms: a jq filter that builds the body, a file of the project that happens
+// to say the right thing. So it is a list of what is allowed, in notATool above.
+// The output directory is where the browser's tools save, and the executor puts one
+// thing there itself: a brief's storage state, under the run's name.
 function checkTyped(stages, place) {
   const all = stages.flatMap(stage => stage.uses);
   const record = all.find(use => use.writes && use.abs.some(place.record));
   if (record) return `"${record.text}" is the browser's own record of the calls it ran, which the executor does not write, move or delete`;
   const checked = all.find(use => use.writes && use.abs.some(place.checked));
   if (checked) return `"${checked.text}" is written by the scripts that check a run and by the verifier, never by the executor`;
-  const kept = stages.flatMap(stage => stage.name === 'rm' || stage.name === 'mkdir' ? [] : stage.uses.filter(use => use.writes && use.abs.some(place.kept)))[0];
-  if (!kept) return null;
-  const reads = stage => stage.name === 'mv' ? stage.uses.slice(0, -1) : stage.uses.filter(use => !use.writes);
-  const typed = stages.some(stage => stage.heredoc) ? 'a heredoc, which is text typed into the command'
-    : stages[0].name === 'echo' || stages[0].name === 'printf' ? `${stages[0].name}, which prints what was typed into the command` : null;
-  // curl may send a file of the run as a request's body. What it prints is still the response.
-  const own = typed ? null : stages.filter(stage => stage.name !== 'curl').flatMap(reads).find(use => use.abs.some(abs => place.inRun(abs) && !place.evidence(abs)));
-  if (!typed && !own) return null;
-  return spellOut(`"${kept.text}" would be written from ${typed ?? `"${own.text}", a file of the run that no tool saved`}: an evidence file is what a tool returned, never what the executor wrote`, SAVE_IT);
+  const results = all.find(use => use.writes && use.abs.some(place.results));
+  if (results) return checkRecording(stages, results);
+  // rm and mkdir put nothing in a file, and what mv takes away is not written either.
+  const taken = stage => stage.name === 'mv' ? stage.uses.filter(use => !use.redirect).slice(0, -1) : [];
+  const writes = stages.flatMap(stage => stage.name === 'rm' || stage.name === 'mkdir' ? []
+    : stage.uses.filter(use => use.writes && !taken(stage).includes(use) && use.abs.some(place.kept)).map(use => ({use, stage})));
+  if (!writes.length) return null;
+  const refuse = (use, why) => spellOut(`"${use.text}" would be written ${why}: an evidence file is what a tool returned, never what the executor wrote`, SAVE_IT, SAVE_IT_LAST);
+  const brought = writes.find(({use}) => use.abs.some(place.inOutputs));
+  if (brought) {
+    const storage = stages.length === 1 && brought.stage.name === 'cp' && !brought.use.redirect && brought.use.abs.every(abs => STORAGE_COPY.test(path.basename(abs)));
+    return storage ? null : refuse(brought.use, 'into Playwright\'s output directory, where the browser\'s tools save their files and the executor puts only a storage state, with cp, as <run>-session.json');
+  }
+  const why = notATool(stages, place);
+  return why ? refuse(writes[0].use, why) : null;
 }
 
 // Waiting on a signal file is the one loop any agent here needs, so it is accepted
@@ -1123,7 +1251,7 @@ function checkHeldBash(command, settings, env, place, profile) {
       for (const redirect of split.redirects) {
         const reason = checkRedirect(redirect);
         if (reason) return reason;
-        uses.push({text: redirect.target.text, writes: redirect.writes});
+        uses.push({text: redirect.target.text, writes: redirect.writes, redirect: true, append: redirect.append});
       }
     } catch (err) {
       return unreadable(err);
@@ -1193,7 +1321,11 @@ function checkHeldBash(command, settings, env, place, profile) {
     // A pipe is judged whole, once its last command has been read: what is written at
     // its end came from what started it.
     if (profile.typed && place && !raw.sub) {
-      pipe.push({name, heredoc: Boolean(raw.heredoc) || raw.some(word => word.redirect && word.text === '<<<'), uses: uses.map(use => ({...use, abs: place.resolve(use.text)}))});
+      pipe.push({
+        name, words: words.slice(n + 1), body: raw.body, listed: extra.has(name) && !NETWORK_TOOLS.has(name),
+        heredoc: Boolean(raw.heredoc) || raw.some(word => word.redirect && word.text === '<<<'),
+        uses: uses.map(use => ({...use, abs: place.resolve(use.text)})),
+      });
       if (raw.next !== '|') {
         const reason = checkTyped(pipe, place);
         if (reason) return reason;
@@ -1281,8 +1413,10 @@ export function decide(input, settings, env = process.env) {
     // A file tool writes what the executor typed, which is never evidence.
     if (to.some(place.record)) return `"${file}" is the browser's own record of the calls it ran, which the executor does not write`;
     if (to.some(place.checked)) return `"${file}" is written by the scripts that check a run and by the verifier, never by the executor`;
+    // An entry goes in through the one command the guard can read whole.
+    if (to.some(place.results)) return spellOut(`${tool} would write "${file}", the record of the run: an entry is added to it by one command, and nothing in it is rewritten or removed`, APPEND_IT);
     return to.some(place.kept)
-      ? spellOut(`${tool} would write "${file}" from what the executor typed: an evidence file is what a tool returned, never what the executor wrote`, SAVE_IT)
+      ? spellOut(`${tool} would write "${file}" from what the executor typed: an evidence file is what a tool returned, never what the executor wrote`, SAVE_IT, SAVE_IT_LAST)
       : null;
   }
   // A plugin agent spawns only this plugin's agents: any other type is outside this guard.
@@ -1307,7 +1441,8 @@ export function decide(input, settings, env = process.env) {
 
 export function nextStep(reason) {
   return isFormRefusal(reason)
-    ? `This is about how the command is written, not what it reaches. ${FORM_REFUSALS.get(reason)}. If that is refused too, end your turn with an ESCALATION saying what was refused`
+    ? LAST_WORDS.has(reason) ? `${FORM_REFUSALS.get(reason)}. ${LAST_WORDS.get(reason)}`
+      : `This is about how the command is written, not what it reaches. ${FORM_REFUSALS.get(reason)}. If that is refused too, end your turn with an ESCALATION saying what was refused`
     : 'Do not rephrase this to get past it: end your turn with an ESCALATION saying what was refused';
 }
 
