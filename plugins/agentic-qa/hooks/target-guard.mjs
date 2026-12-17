@@ -842,6 +842,8 @@ export function makePlace({cwd, home = os.homedir(), env = process.env, lib = pa
     // A directory, or what will be one: a copy into it writes a file this guard was not shown.
     folder: abs => directory(abs) || runRoot(abs) || outputs.some(output => abs === output || abs === real(output, lib))
       || (runOf(abs) !== null && lib.relative(runOf(abs), abs).toLowerCase() === 'evidence'),
+    // A run's own working directory, the folder its plan, results and evidence are in.
+    isRun: runRoot,
     // The output directory itself, or a directory it is in: removing one removes every session's log.
     holdsRecord: abs => outputs.some(output => inside(abs, output) || inside(abs, real(output, lib))),
     resolve: text => current.map(dir => real(lib.resolve(dir, native(text)), lib)),
@@ -1283,13 +1285,50 @@ function checkRecording(stages, use) {
 // otherwise only counted, listed or removed.
 const BODY_NAME = /-s\d+-(?:request|response)-body/i;
 const MASK_IT = `Send it once more through the mask, as the Evidence section of agentic-qa:step-execution shows: jq '<the mask filter>' <output directory>/<run>-s<n>-request-body.json > <working directory>/evidence/s<n>-request-body.json, or for a body that is not JSON a sed that masks`;
+// Whether a grep searches the directory it is run in: told to recurse and given no
+// file, it reads `.`, which no argument names. Its first operand is the pattern,
+// unless -e or -f gave one.
+function grepReadsHere(words) {
+  let recursive = false;
+  let pattern = false;
+  const operands = [];
+  for (let i = 0; i < words.length; i++) {
+    const text = words[i].text;
+    if (text === '--') { operands.push(...words.slice(i + 1)); break; }
+    if (text.startsWith('--')) {
+      const [name, value] = text.split(/=(.*)/s);
+      const given = value ?? (/^--(regexp|file|directories|max-count|after-context|before-context|context|include|exclude|exclude-from|exclude-dir|label|binary-files|devices|color|colour)$/.test(name) ? words[++i]?.text : undefined);
+      if (name === '--recursive' || name === '--dereference-recursive' || (name === '--directories' && given === 'recurse')) recursive = true;
+      if (name === '--regexp' || name === '--file') pattern = true;
+      continue;
+    }
+    if (text.startsWith('-') && text !== '-') {
+      for (let k = 1; k < text.length; k++) {
+        const c = text[k];
+        if (c === 'r' || c === 'R') recursive = true;
+        if ('efABCmd'.includes(c)) {
+          const given = text.slice(k + 1) || words[++i]?.text;
+          if (c === 'e' || c === 'f') pattern = true;
+          if (c === 'd' && given === 'recurse') recursive = true;
+          break;
+        }
+      }
+      continue;
+    }
+    operands.push(words[i]);
+  }
+  return recursive && operands.length <= (pattern ? 0 : 1);
+}
+
 // Programs that are given a directory and print none of what its files hold.
 const NAMES_ONLY = new Set(['ls', 'rm', 'mkdir', 'cd', 'test', 'basename', 'dirname', 'touch', 'echo', 'printf', 'pwd']);
 function readsBody(stage, place) {
   // Named as a directory, the output directory is every file in it, the bodies among
   // them: grep -r token <output directory> printed one without naming it.
+  const holds = abs => place.folder(abs) && (place.holdsRecord(abs) || place.inOutputs(abs));
   const whole = NAMES_ONLY.has(stage.name) ? null
-    : stage.uses.find(use => !use.writes && use.abs.some(abs => place.folder(abs) && (place.holdsRecord(abs) || place.inOutputs(abs))));
+    : stage.uses.find(use => !use.writes && use.abs.some(holds))
+      ?? (stage.name === 'grep' && grepReadsHere(stage.words) && place.resolve('.').some(holds) ? {text: '.'} : null);
   if (whole) {
     return spellOut(`${stage.name} would read "${whole.text}", a directory that holds what the browser's tools saved, request and response bodies among it, and a body can hold a token nobody asked for`,
       'Send it once more naming the one file to read, written out in full. A saved request or response body is read only through the mask, as the Evidence section of agentic-qa:step-execution shows');
@@ -1324,6 +1363,9 @@ function checkTyped(stages, place) {
   if (record) return `"${record.text}" is the browser's own record of the calls it ran, which the executor does not write, move or delete`;
   const gone = stages.flatMap(stage => stage.name === 'rm' || stage.name === 'mv' ? stage.uses.filter(use => use.writes && use.abs.some(place.holdsRecord)) : [])[0];
   if (gone) return `"${gone.text}" holds the browser's own record of the calls it ran, in this session and in others, which the executor does not move or delete: remove the files you saved there by name`;
+  // Each of a run's records is refused by name, and the folder they are all in was not.
+  const whole = stages.flatMap(stage => stage.name === 'rm' || stage.name === 'mv' ? stage.uses.filter(use => use.writes && use.abs.some(place.isRun)) : [])[0];
+  if (whole) return `"${whole.text}" is the run's working directory, with its plan, its results and its evidence, which the executor does not move or delete: remove a file of your own there by name`;
   const checked = all.find(use => use.writes && use.abs.some(place.checked));
   if (checked) return `"${checked.text}" is written by the scripts that check a run and by the verifier, never by the executor`;
   const planned = all.find(use => use.writes && use.abs.some(place.planned));

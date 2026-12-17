@@ -777,6 +777,48 @@ test('PR 16 second review: what the first fixes left open, each as the review ra
   done();
 });
 
+test('PR 16 third review: a recursive grep with no path reads where it stands, and a run\'s folder is not removed whole', () => {
+  const {run, home, out, project, done} = layout();
+  const at = (command, cwd = project) => checkExecutorBash(command, settings, {}, makePlace({cwd, home, env: {}})) ?? checkResponseMask(command);
+  const ok = (command, cwd) => assert.equal(at(command, cwd), null, command);
+  const no = (command, why, form, cwd) => {
+    const reason = at(command, cwd);
+    assert.match(reason ?? 'allowed', why, command);
+    assert.equal(isFormRefusal(reason), form, command);
+  };
+  fs.mkdirSync(join(project, 'src'), {recursive: true});
+  fs.mkdirSync(join(run, 'notes'), {recursive: true});
+
+  // Told to recurse and given no file, grep searches the directory it is in. There was
+  // no argument for the rule to see, and a saved body was printed.
+  for (const start of [out, path.dirname(out), home]) {
+    for (const grep of ['grep -r token', 'grep -rn token', 'grep -R -i token', 'grep --recursive token', 'grep -d recurse token', 'grep --directories=recurse token', 'grep -r -e token', 'grep -re token', 'grep -r --regexp=token',
+      'grep -rh -A 2 token', 'grep -r -- token', 'X=$(grep -rl token)', 'grep -r token | head -n 3']) {
+      no(`cd ${start} && ${grep}`, /would read "\.", a directory that holds what the browser's tools saved/, true);
+    }
+    no('grep -r token', /would read "\.", a directory that holds what the browser's tools saved/, true, start);
+  }
+  // Without the recursion it reads its input, and with a file named it reads the file.
+  ok(`cd ${out} && cat walkthrough-ABC-1-s1-page.yml | grep -n token`);
+  ok(`cd ${out} && grep -n token walkthrough-ABC-1-s1-page.yml`);
+  ok(`cd ${out} && grep -n -e r walkthrough-ABC-1-s1-page.yml`);
+  // Anywhere else a recursive search is the executor's to run.
+  ok(`cd ${project}/src && grep -rn token`);
+  ok('grep -rn token', run);
+  ok(`grep -rn token ${project}/src`);
+
+  // Its plan and its results were refused by name, and the folder they are in was not.
+  for (const command of [`rm -rf ${run}`, `rm -rf ${run}/`, `rm -r ${run}/notes ${run}`, `cd ${run} && rm -rf .`, `mv ${run} ${run}/notes/old`, `cd ${run}/notes && rm -rf ..`, `X=$(rm -rf ${run})`]) {
+    const reason = at(command);
+    assert.match(reason ?? 'allowed', /is the run's working directory, with its plan, its results and its evidence|names a directory|inside \$\(…\) would write, move or delete/, command);
+  }
+  no(`rm -rf ${run}`, /is the run's working directory, with its plan, its results and its evidence, which the executor does not move or delete/, false);
+  // A file or a folder of its own inside the run is still the executor's to remove.
+  ok(`rm -rf ${run}/notes`);
+  ok(`rm ${run}/notes/scratch.txt`);
+  done();
+});
+
 test('PR 16 review: the scripts the guard and the report depend on are protected like the guard', () => {
   const {run, project, done} = layout();
   const plugin = fileURLToPath(new URL('..', import.meta.url));

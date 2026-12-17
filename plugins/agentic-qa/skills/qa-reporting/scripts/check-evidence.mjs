@@ -142,7 +142,8 @@ export function parseSeen(value) {
 const TOKEN = /-?[\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*|[^\s"'`\\]/gu;
 const WORD = /^-?[\p{L}\p{N}_]/u;
 function tokens(text) {
-  const source = String(text);
+  // A formatted amount is often written with the minus sign U+2212, which is the same sign.
+  const source = String(text).replace(/\u2212/g, '-');
   const out = [];
   const marks = [...source.matchAll(TOKEN)];
   for (let n = 0; n < marks.length; n++) {
