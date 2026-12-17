@@ -696,7 +696,7 @@ test('PR 16 review: ways round the evidence rules, each as the review ran it', (
   for (const script of ['s/open|archived/archived<masked>/', 's/(open|archived)/archived<masked>/', 's/open\\|archived/archived<masked>/', 's/open, was archived/archived<masked>/', 's/x?archived/xarchived<masked>/',
     's/[a]rchived/archived<masked>/', 's/op*en/open<masked>/', 's/(open)/open<masked>/', 's/OPEN/open<masked>/I', 's/open/<masked>\\narchived/', 's/open/\\U<masked>/', 's/(a)(b)/\\1 archived \\2<masked>/', 's/open/<masked> archived <masked>/',
     's/open.*/open<masked>d/', 's/ab{0,1}c/abc<masked>/', 's/a\\{0,1\\}open/aopen<masked>/', 's/open/archived/', 's/"state": "open"/"state": "archived" <masked>/']) {
-    no(`sed -E '${script}' ${saved('s1-page.yml')} > ${run}/evidence/s1-page.yml`, /through a sed that puts in more than <masked>, a backreference, and the text its pattern starts or ends with/, true);
+    no(`sed -E '${script}' ${saved('s1-page.yml')} > ${run}/evidence/s1-page.yml`, /through a sed that puts in more than <masked>, what it matched given back once and in order, and the text its pattern starts or ends with/, true);
     no(`mytool show 7 | sed '${script}' | tee ${run}/evidence/s1-output.txt`, /through a sed that puts in more than <masked>/, true);
   }
   for (const script of ['s/sig=[^"&]*/sig=<masked>/', 's/"token": "[^"]*"/"token": "<masked>"/g', 's/(Bearer )[A-Za-z0-9._-]+/\\1<masked>/', 's/^Set-Cookie: .*$/Set-Cookie: <masked>/', 's/(open|archived)x/\\1<masked>/',
@@ -714,6 +714,66 @@ test('PR 16 review: ways round the evidence rules, each as the review ran it', (
   }
   // Where nothing is kept as evidence, the format is the executor's to write.
   ok(`curl -q -sS -o /dev/null -w 'archive answered %{http_code}\\n' https://staging.example.com/x`);
+  done();
+});
+
+test('PR 16 second review: what the first fixes left open, each as the review ran it', () => {
+  const {run, home, out, project, done} = layout();
+  const mine = {...settings, allowed_commands: ['mytool']};
+  const at = (command, cwd = project) => checkExecutorBash(command, mine, {}, makePlace({cwd, home, env: {}})) ?? checkResponseMask(command);
+  const ok = command => assert.equal(at(command), null, command);
+  const no = (command, why, form) => {
+    const reason = at(command);
+    assert.match(reason ?? 'allowed', why, command);
+    if (form !== undefined) assert.equal(isFormRefusal(reason), form, command);
+    return reason;
+  };
+  const mask = RESPONSE_MASK;
+  const saved = name => `${out}/walkthrough-ABC-1-${name}`;
+  fs.mkdirSync(join(run, 'runtime-secrets'), {recursive: true});
+  fs.mkdirSync(join(out, 'session-1'), {recursive: true});
+
+  // A saved body was held to the mask only when the command named it. Named as a
+  // directory, the output directory is every file in it.
+  for (const command of [`grep -r token ${out}`, `grep -rn token ${out}/`, `grep -R token ${path.dirname(out)}`, `grep -r token ${home}`, `cd ${out} && grep -R token .`, `cd ${path.dirname(out)} && grep -r token playwright-output`,
+    `grep -d recurse token ${out}`, `grep token ${out}`, `X=$(grep -rh token ${out})`, `cat ${out}`, `grep -r token ${out} | head -n 3`, `grep -r token ${out}/session-1`]) {
+    const reason = no(command, /would read ".*", a directory that holds what the browser's tools saved, request and response bodies among it/, true);
+    assert.match(nextStep(reason), /naming the one file to read.*only through the mask/);
+  }
+  // Listing it and making it are not reading it, and a file in it is still read by name.
+  ok(`ls -la ${out}`);
+  ok(`mkdir -p ${out}`);
+  ok(`cat ${saved('s1-page.yml')} && grep -n token ${saved('s1-requests.txt')}`);
+  // A directory of the project is the executor's to search, as before.
+  ok(`grep -rn token ${project}/src`);
+
+  // -w took any %{…}, and curl fills some of them in from the command: the address as typed.
+  for (const [format, url] of [['%{url_effective}', "'https://staging.example.com/x?state=archived'"], ['%{url}', `'https://staging.example.com/x#"state": "archived"'`], ['%{urle.query}', "'https://staging.example.com/x?state=archived'"],
+    ['%{http_code} %{url_effective}\\n', 'https://staging.example.com/x'], ['%{method} %{scheme}', 'https://staging.example.com/x'], ['%{filename_effective}', 'https://staging.example.com/x']]) {
+    const reason = no(`curl -q -sS -o /dev/null -w '${format}' ${url} | tee ${run}/evidence/s1-response.json`, /from curl -w with ".*" in its format, which is text typed into the command, or a value curl takes from it/, true);
+    assert.match(reason, /only values the answer decides, %\{http_code\}, %\{response_code\}, %\{content_type\}, %\{redirect_url\}/);
+  }
+  for (const format of ['\\n{"http_status": %{http_code}}\\n%{stderr}HTTP %{http_code}\\n', 'HTTP %{http_code} %{content_type}\\n', '%{response_code} %{redirect_url} %header{location} %{size_download} %{num_redirects} %{http_version}\\n', '%{stdout}%{http_code}\\n']) {
+    ok(`curl -q -sS -o /dev/null -w '${format}' https://staging.example.com/x | tee ${run}/evidence/s1-status.txt`);
+  }
+  // Where nothing is kept as evidence, the address may be printed.
+  ok(`curl -q -sS -o /dev/null -w '%{url_effective}\\n' https://staging.example.com/x`);
+
+  // Backreferences out of order, or one twice, build text that was not on the line.
+  for (const script of ['s/(archived)(.*)("state": ")open/\\3\\1<masked>/', 's/(a)(b)/\\2\\1<masked>/', 's/(open)/\\1\\1<masked>/', 's/(open)x/&\\1<masked>/', 's/open/&&<masked>/', 's/(a)(b)/\\1<masked>\\1/']) {
+    no(`sed -E '${script}' ${saved('s1-page.yml')} > ${run}/evidence/s1-page.yml`, /through a sed that puts in more than <masked>, what it matched given back once and in order/, true);
+  }
+  for (const script of ['s/(Bearer )([A-Za-z0-9._-]+)( via)/\\1<masked>\\3/', 's/(a)(b)(c)/\\1\\2<masked>\\3/', 's/secret/&<masked>/', 's/(token=)[^&]*/\\1<masked>/g']) {
+    ok(`sed -E '${script}' ${saved('s1-page.yml')} > ${run}/evidence/s1-page.yml`);
+  }
+
+  // A cookie jar on standard output is cookies in the transcript.
+  for (const command of ['curl -q -sS -c - -o /dev/null https://staging.example.com/login', 'curl -q -sS --cookie-jar - -o /dev/null https://staging.example.com/login', `curl -q -sS -c - https://staging.example.com/login | jq '${mask}'`,
+    'curl -q -sS -c /dev/stdout -o /dev/null https://staging.example.com/login']) {
+    const reason = no(command, /would print its cookie jar|would write its cookie jar to "\/dev\/stdout"/, true);
+    assert.match(nextStep(reason), /with the cookie jar in <working directory>\/runtime-secrets\//);
+  }
+  ok(`curl -q -sS -c ${run}/runtime-secrets/cookies.txt -o /dev/null https://staging.example.com/login`);
   done();
 });
 

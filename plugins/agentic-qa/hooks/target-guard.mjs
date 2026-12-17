@@ -478,8 +478,13 @@ function checkCurlValue(flag, word, uses) {
   if (word.brace) return spellOut(`curl ${flag} "${word.text}" has an unquoted brace, which the shell expands into several arguments`, 'Send it once more with that value in quotes');
   if (CURL_WRITES_FILE.has(flag)) {
     if (unsafeDestination(word) || word.text.includes('#')) return spellOut(`curl ${flag} must name a literal path`);
-    // `-` is curl's name for standard output, not a file.
-    if (word.text !== '-') uses.push({text: word.text, writes: true, jar: flag === '-c' || flag === '--cookie-jar'});
+    const jar = flag === '-c' || flag === '--cookie-jar';
+    // `-` is curl's name for standard output, not a file. A cookie jar sent there is
+    // printed, and what is printed is kept in the transcript.
+    if (word.text === '-' && jar) {
+      return spellOut(`curl ${flag} - would print its cookie jar: a cookie jar holds the session's cookies unmasked, and what is printed is kept`, 'Send it once more with the cookie jar in <working directory>/runtime-secrets/');
+    }
+    if (word.text !== '-') uses.push({text: word.text, writes: true, jar});
     return null;
   }
   if (CURL_WRITE_OUT.has(flag)) {
@@ -1078,13 +1083,17 @@ function fixedEnds(pattern) {
 // s/open, was archived/archived<masked>/ would move a word to where it was not.
 function masksOnly({pattern, replacement, flags}) {
   const parts = [];
+  // What was matched is given back once and in the order it stood. Out of order or
+  // twice, backreferences build text that was not there: with `archived` earlier on
+  // the line, s/(archived)(.*)("state": ")open/\3\1<masked>/ wrote "state": "archived<masked>".
+  const given = [];
   for (let i = 0; i < replacement.length; i++) {
     if (replacement.startsWith('<masked>', i)) { parts.push(null); i += '<masked>'.length - 1; continue; }
     const c = replacement[i];
-    if (c === '&') { parts.push(null); continue; }
+    if (c === '&') { parts.push(null); given.push(0); continue; }
     if (c === '\\') {
       const next = replacement[++i] ?? '';
-      if (/[1-9]/.test(next)) { parts.push(null); continue; }
+      if (/[1-9]/.test(next)) { parts.push(null); given.push(Number(next)); continue; }
       // \n is a new line, and \U and \L change the case of what follows.
       if (!next || /[A-Za-z0-9]/.test(next)) return false;
       parts.push(next);
@@ -1093,6 +1102,8 @@ function masksOnly({pattern, replacement, flags}) {
     parts.push(c);
   }
   if (!replacement.includes('<masked>')) return false;
+  // The whole match stands alone; numbered groups go up, none of them twice.
+  if (given.includes(0) ? given.length > 1 : given.some((group, n) => n > 0 && group <= given[n - 1])) return false;
   const first = parts.indexOf(null);
   const last = parts.lastIndexOf(null);
   if (first < 0) return false;
@@ -1153,11 +1164,19 @@ function addsText(name, words) {
   return null;
 }
 
-// What curl's -w may print on the way into evidence: values curl fills in, new lines,
-// and the two fixed forms the status is written in. Anything else in the format is
-// text typed into the command, printed whatever the server answered.
+// What curl's -w may print on the way into evidence: values the server's answer
+// decides, new lines, and the two fixed forms the status is written in. Anything else
+// in the format is text typed into the command, printed whatever the server answered.
+// That goes for a value curl fills in from the command too: %{url_effective} and
+// %{url} print the address as it was typed, query, fragment and all.
+const WRITE_OUT_ANSWERED = new Set(['http_code', 'response_code', 'content_type', 'redirect_url', 'size_download', 'num_redirects', 'http_version']);
+// These two print nothing: they say where what follows is printed.
+const WRITE_OUT_STREAMS = new Set(['stderr', 'stdout']);
+const WRITE_OUT_LIST = '%{http_code}, %{response_code}, %{content_type}, %{redirect_url}, %{size_download}, %{num_redirects}, %{http_version} and %header{name}';
 function writeOutTyped(format) {
-  return format.replace(/\{"http_status": %\{http_code\}\}/g, '').replace(/%\{[a-z_]+\}|%header\{[A-Za-z0-9_-]+\}/g, '')
+  return format.replace(/\{"http_status": %\{http_code\}\}/g, '')
+    .replace(/%\{([a-z_]+)\}/g, (whole, name) => WRITE_OUT_ANSWERED.has(name) || WRITE_OUT_STREAMS.has(name) ? '' : whole)
+    .replace(/%header\{[A-Za-z0-9_-]+\}/g, '')
     .replace(/\\[nrt]/g, '').replace(/HTTP /g, '').trim();
 }
 
@@ -1174,7 +1193,7 @@ function notATool(stages, place, written) {
   const sources = stage => stage.name === 'cp' || stage.name === 'mv' ? args(stage).slice(0, -1) : stage.uses.filter(use => !use.writes);
   const saved = use => use.abs.every(place.fromBrowser);
   const masks = stage => stage.name === 'jq' ? jqMasks(stage.words) : stage.name !== 'sed' || sedMasks(stage.words);
-  const notMask = stage => `through ${stage.name === 'jq' ? 'a jq filter that is not the mask filter' : 'a sed that puts in more than <masked>, a backreference, and the text its pattern starts or ends with'}, which can change what the tool returned`;
+  const notMask = stage => `through ${stage.name === 'jq' ? 'a jq filter that is not the mask filter' : 'a sed that puts in more than <masked>, what it matched given back once and in order, and the text its pattern starts or ends with'}, which can change what the tool returned`;
   const option = stage => {
     const text = addsText(stage.name, stage.words);
     return text ? `through ${stage.name} ${text}, which is not among the options that only choose what is printed, so it can change what the tool returned` : null;
@@ -1216,7 +1235,7 @@ function notATool(stages, place, written) {
   } else if (first.name === 'curl') {
     const used = curlOptions(first.words);
     const typed = writeOutTyped(String(used.get('-w') ?? used.get('--write-out') ?? ''));
-    if (typed) return `from curl -w with "${typed.slice(0, 60)}" in its format, which is text typed into the command and printed whatever the server answers: on the way into evidence -w holds only %{…} values, new lines, {"http_status": %{http_code}} and HTTP %{http_code}`;
+    if (typed) return `from curl -w with "${typed.slice(0, 60)}" in its format, which is text typed into the command, or a value curl takes from it, and is printed whatever the server answers: on the way into evidence -w holds only values the answer decides, ${WRITE_OUT_LIST}, with new lines, {"http_status": %{http_code}} and HTTP %{http_code}`;
   } else if (!first.listed) {
     return `from ${first.name}, which is neither curl nor a program allowed_commands lists for this run, so what it prints is not a reading of the system under test`;
   }
@@ -1264,7 +1283,17 @@ function checkRecording(stages, use) {
 // otherwise only counted, listed or removed.
 const BODY_NAME = /-s\d+-(?:request|response)-body/i;
 const MASK_IT = `Send it once more through the mask, as the Evidence section of agentic-qa:step-execution shows: jq '<the mask filter>' <output directory>/<run>-s<n>-request-body.json > <working directory>/evidence/s<n>-request-body.json, or for a body that is not JSON a sed that masks`;
+// Programs that are given a directory and print none of what its files hold.
+const NAMES_ONLY = new Set(['ls', 'rm', 'mkdir', 'cd', 'test', 'basename', 'dirname', 'touch', 'echo', 'printf', 'pwd']);
 function readsBody(stage, place) {
+  // Named as a directory, the output directory is every file in it, the bodies among
+  // them: grep -r token <output directory> printed one without naming it.
+  const whole = NAMES_ONLY.has(stage.name) ? null
+    : stage.uses.find(use => !use.writes && use.abs.some(abs => place.folder(abs) && (place.holdsRecord(abs) || place.inOutputs(abs))));
+  if (whole) {
+    return spellOut(`${stage.name} would read "${whole.text}", a directory that holds what the browser's tools saved, request and response bodies among it, and a body can hold a token nobody asked for`,
+      'Send it once more naming the one file to read, written out in full. A saved request or response body is read only through the mask, as the Evidence section of agentic-qa:step-execution shows');
+  }
   const body = stage.uses.find(use => use.abs.some(abs => place.fromBrowser(abs) && BODY_NAME.test(place.name(abs))));
   if (!body || ['rm', 'ls', 'wc'].includes(stage.name)) return null;
   if ((stage.name === 'jq' && jqMasks(stage.words)) || (stage.name === 'sed' && !body.writes && sedMasks(stage.words, 1))) return null;
